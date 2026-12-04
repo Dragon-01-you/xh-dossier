@@ -1,10 +1,19 @@
 # XH-Dossier · 跨平台 AI 上下文收敛工具（产出 6 份待本人签字档案）
 
+> 你开了很多对话，每个 AI 都从零开始猜你。我们先把你的混乱聊天记录访谈成一份你签过字的档案，让所有 AI 都读它。
+>
 > 把散落在二三十个聊天窗口里的 Context（眼前临时桌面），收敛为随身携带的 **6 份可迁移 Memory（待本人签字的档案）**。
 > 适用于 **任何本地 Agent**（Antigravity / Claude Code / Codex / Cursor / Hermes）以及 **网页端对话模型**（豆包 / DeepSeek / ChatGPT / Kimi）。
 
 [![CI](https://github.com/Dragon-01-you/xh-dossier/actions/workflows/ci.yml/badge.svg)](https://github.com/Dragon-01-you/xh-dossier/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-gray)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-gray)](AGENT_START_HERE.md)
+
+**三个支柱**：[可追溯](docs/message-l2.md)（每条结论回得到聊天原话）· [本人签字](docs/message-l2.md)（未确认不入卡，Agent 不能代签）· [可迁移](docs/message-l2.md)（纯 Markdown，不锁平台）。展开见 [docs/message-l2.md](docs/message-l2.md)。
+
+**不是给谁的**：
+- 不是给只用一个 AI 问简单问题的人——档案是为跨多个 Agent、多端反复使用准备的。
+- 不是给想找「最聪明的记忆框架」的开发者——我们是给人用的档案，不是给 Agent 用的 API。
 
 ---
 
