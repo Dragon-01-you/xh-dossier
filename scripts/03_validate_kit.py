@@ -952,7 +952,13 @@ def main() -> int:
             "下一步：把聊天记录放进 work/raw 跑 build，或先完成 6 个阶段访谈填完模板，再重跑本校验；"
             "语义提示同理，按「需访谈」处理或补原话。"
         )
-    print("VALIDATE_OK" if ok else "VALIDATE_FAIL")
+    scorecard_failed = any(m.startswith("SCORECARD_FAIL") for m in msgs)
+    if ok:
+        # P5: never print a bare VALIDATE_OK next to a red scorecard. Structure
+        # may pass while the scorecard is red; make one combined, truthful signal.
+        print("VALIDATE_OK_SCORECARD_FAIL" if scorecard_failed else "VALIDATE_OK")
+    else:
+        print("VALIDATE_FAIL")
     return 0 if ok else 1
 
 
