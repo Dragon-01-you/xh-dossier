@@ -8,6 +8,35 @@
 
 ---
 
+## 零、一句话开始（1129 视频同款入口）
+
+打开任意本地 Agent（Antigravity / Claude Code / Codex / Cursor / Hermes 等），把下面这句**原样整句**发给它，它会自己下载仓库、读仓库规矩，再按访谈技能主动采访你，带你建好 6 份档案：
+
+```text
+帮我下载并配置 github.com/Dragon-01-you/xh-dossier，按访谈技能带我建好 6 份档案
+```
+
+不需要你提前装 Python、不需要自己 clone：装环境、跑 `doctor`、建 `work/` 目录都由 Agent 代做。你只需要回答访谈问题、在关键处拍板。
+
+**没有本地 Agent 的备选**：用网页端 AI（豆包 / DeepSeek / ChatGPT / Kimi）打开 [prompts/01_web_ai_interviewer.md](prompts/01_web_ai_interviewer.md)，整段复制提示词发送，聊完拿到 6 份档案初稿。
+
+### 1129 视频 8 步 ↔ 仓库对照
+
+| 视频步骤 | 对应阶段 | 仓库入口 | 这一步做什么 |
+|---|---|---|---|
+| **01 下载配置** | 准备 | 本 README「三、安装预检」+ `scripts/00_doctor.py` | 下载仓库、确认 Python 3.11+ 与 FTS5 可用，`DOCTOR_OK` 即就绪 |
+| **02 主动访谈** | Stage 1 | [skills/onboarding-interviewer/SKILL.md](skills/onboarding-interviewer/SKILL.md) | 本地 Agent 按 **6 个阶段**推进，每个阶段先问 2–3 个种子问题，先由本人拍板基准坐标 |
+| **03 汇总多端来源** | Stage 2 | [docs/02-multi-platform-export.md](docs/02-multi-platform-export.md) | 盘点网页端 / 本地端 / 语音笔记，原件只读归入 `work/raw/`（本地目录，不进 Git） |
+| **04 网页导出扩展** | Stage 2 | `scripts/00_export_wizard.py` + `scripts/10_export_gate.py` | 装 ScriptCat + AfterChat、开好「允许运行用户脚本」，先过导出闸门再入库 |
+| **05 真实记录核对** | Stage 3 | `scripts/01_clean_and_index.py` | 清洗去重建 SQLite FTS5 冷库，`--query` 直查精确原话，不靠 AI 瞎总结 |
+| **06 关键信息与时间线完善** | Stage 3 | `scripts/02_four_way_match.py` → `work/backfill_candidates.md` | 四路匹配 + 主宾/否定防误报，按原文编号与时间线核实回填，把 `[待确认]` 转正 |
+| **07 产出 6 份核心文件 + 可选知识库** | Stage 4 | [templates/](templates/) + `scripts/03_validate_kit.py` | 对照模板定稿 6 份文件并 `--strict` 校验；外部知识库指向写进 `00-总入口索引.md` |
+| **08 跨端同步 / 网页端 AI 设定** | Stage 4 | `AGENTS.md` + [prompts/01_web_ai_interviewer.md](prompts/01_web_ai_interviewer.md) | `AGENTS.md` 贴进网页端系统设定、5 份档案挂载；本地 Agent 整仓加载，跨端共用同一套记忆 |
+
+> 全流程一条命令可跑通：`python -X utf8 scripts/xh.py build --raw work/raw --db work/unified_index.db --kit work/kit --l2 work/layer2 --report work/backfill_candidates.md --interview work/interview`。
+
+---
+
 ## 一、为什么常有人疑惑“到底是 5 份还是 6 份”？
 
 ```text

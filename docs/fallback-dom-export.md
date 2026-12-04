@@ -53,7 +53,7 @@ python -X utf8 scripts/01_clean_and_index.py --raw <dom导出目录> --db <输�
 - DOM 行：11 个 `.v_list_row`；脚本导出 **8 条消息**（过滤了时间分隔行和单字消息）
 - 角色：`[data-message-role]` 逐个识别，8 条标题为 4 个 User / 4 个 Assistant；没有把用户消息误标成 Assistant
 - Agent 直写：`work/raw-doubao-dom/豆包 - 主对话.md`，4,709 bytes
-- 浏览器原生下载：`C:\Users\ASUS\Downloads\豆包 - 主对话.md`，4,670 bytes；`bu.wait_for_download` 返回 `state=completed`，无「另存为」弹窗
+- 浏览器原生下载：`<系统下载目录>\豆包 - 主对话.md`，4,670 bytes；`bu.wait_for_download` 返回 `state=completed`，无「另存为」弹窗
 - SHA256：`9F2EE00FC2E29AAA09B6571237FC4DE25A0A1DA4B195E616CB0A60AC42E9CBC7`（下载文件；副本见 `work/evidence/dom-download-20261124.md`）
 - 索引：`INDEX_OK total_raw=7 ... indexed=7`；单字“哎”被 `01` 的正文长度门槛跳过，不是导出丢消息
 - 查询：`QUERY '口播' -> 4 hit(s)`
