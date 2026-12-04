@@ -11,6 +11,7 @@ Design goals:
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import pathlib
 import re
@@ -22,6 +23,8 @@ import zipfile
 from datetime import datetime, timezone, timedelta
 
 from archive_io import diagnose_missing, encoding_error_message
+
+audit = importlib.import_module("12_pipeline_audit")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORK = ROOT / "work"
@@ -141,6 +144,21 @@ def _run_capture(args: list[str]) -> tuple[int, str]:
         print(proc.stderr, end="" if proc.stderr.endswith("\n") else "\n", file=sys.stderr)
     print("EXIT:", proc.returncode)
     return proc.returncode, (proc.stdout or "")
+
+
+_ORIGINAL_RUN = _run
+
+
+def _run_or_capture(args: list[str]) -> tuple[int, str]:
+    """Run a step and also return its stdout, without breaking `_run` monkeypatching.
+
+    Real builds use the teeing path so the stage-conversion summary can read
+    `INDEX_OK` / `FOUR_WAY_OK` counters. When `_run` has been replaced (tests),
+    the replacement is the single source of truth and no output is captured.
+    """
+    if _run is not _ORIGINAL_RUN:
+        return _run(args), ""
+    return _run_capture(args)
 
 
 def _format_reason_map(reasons: dict[str, int]) -> str:
@@ -484,6 +502,31 @@ def bootstrap(args: argparse.Namespace) -> int:
     return _run(cmd)
 
 
+def _detect_interview_dir(raw: pathlib.Path, kit: pathlib.Path) -> pathlib.Path | None:
+    """Find the default S1 interview directory without guessing unrelated paths.
+
+    The official quick-start stores raw in ``work/raw`` and interview answers in
+    ``work/interview``. Only look beside those two inputs; never search the
+    whole disk or pick a random ``interview`` folder.
+    """
+    candidates = [raw.parent / "interview", raw.parent.parent / "interview",
+                  kit.parent / "interview"]
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            key = str(candidate.resolve())
+        except OSError:
+            key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        if not candidate.is_dir():
+            continue
+        if any(candidate.glob("*.md")):
+            return candidate
+    return None
+
+
 def build(args: argparse.Namespace) -> int:
     """One-command chain: raw chat -> index -> match -> 6-file draft -> L2 proposal -> validate."""
     raw = pathlib.Path(args.raw).expanduser()
@@ -493,31 +536,88 @@ def build(args: argparse.Namespace) -> int:
     l2 = pathlib.Path(args.l2).expanduser()
     report = pathlib.Path(args.report).expanduser()
     interview = pathlib.Path(args.interview).expanduser() if args.interview else None
+    ledger = pathlib.Path(args.ledger).expanduser() if getattr(args, "ledger", None) else None
+    run_id = audit.new_run_id() if ledger else ""
+
+    last_out = {"text": ""}
+
+    def _recorded(cmd: list[str], *, name: str | None = None,
+                  input_count: int | None = None, output_fn=None, note: str = "",
+                  same_unit: bool = True) -> int:
+        """Run one step, keep its stdout in `last_out`, and append its ledger row."""
+        step_name = name or pathlib.Path(cmd[3]).stem
+        rc, out = _run_or_capture(cmd)
+        last_out["text"] = out
+        if ledger is not None:
+            output_count = None
+            if output_fn is not None:
+                try:
+                    output_count = output_fn()
+                except Exception:  # a broken counter must not hide the step result
+                    output_count = None
+                    note = (note + " counter_failed").strip()
+            new_count = None
+            if same_unit and input_count is not None and output_count is not None:
+                new_count = output_count - input_count
+            audit.append_step(ledger, run_id=run_id, step=step_name,
+                              input_count=input_count, output_count=output_count,
+                              new_count=new_count, exit_code=rc, note=note)
+        return rc
+
+    if interview is None and not getattr(args, "no_interview", False):
+        detected = _detect_interview_dir(raw, kit)
+        if detected is not None:
+            interview = detected
+            print(f"INTERVIEW_AUTO {interview}")
+        else:
+            # A common failure is: S1 wrote the answers, but the one-command
+            # build silently ignored them. Make that visible instead of
+            # producing a thin kit with interview=0.
+            expected = raw.parent / "interview"
+            if expected.is_dir():
+                print(f"INTERVIEW_EMPTY_OR_NO_MD {expected}")
+            else:
+                print("INTERVIEW_NONE: 未传 --interview，且旁边没有可读的 interview/ 目录")
     bootstrap_cmd = [sys.executable, "-X", "utf8", str(_script("04_bootstrap_kit.py")),
                       "--db", str(db), "--out", str(kit)]
     if interview is not None:
         bootstrap_cmd += ["--interview", str(interview)]
-
-    rc, ingest_out = _run_capture([
-        sys.executable, "-X", "utf8", str(_script("01_clean_and_index.py")),
-        "--raw", str(raw), "--db", str(db), "--query", args.query,
-    ])
-    if rc != 0:
-        return rc
-    rc, match_out = _run_capture([
-        sys.executable, "-X", "utf8", str(_script("02_four_way_match.py")),
-        "--db", str(db), "--out", str(report),
-    ])
-    if rc != 0:
-        return rc
-    rc, _boot_out = _run_capture(bootstrap_cmd)
-    if rc != 0:
-        return rc
-
+    match_cmd = [sys.executable, "-X", "utf8", str(_script("02_four_way_match.py")),
+                 "--db", str(db), "--out", str(report)]
+    keywords = getattr(args, "keywords", None)
+    if keywords:
+        match_cmd += ["--keywords", *keywords]
     l2_out = ""
+    ingest_out = ""
+    match_out = ""
+    steps = [
+        [sys.executable, "-X", "utf8", str(_script("01_clean_and_index.py")),
+         "--raw", str(raw), "--db", str(db), "--query", args.query],
+        match_cmd,
+        bootstrap_cmd,
+    ]
+    for step in steps:
+        name = pathlib.Path(step[3]).stem
+        if name == "01_clean_and_index":
+            rc = _recorded(step, input_count=audit.count_files(raw),
+                           output_fn=lambda: audit.count_rows(db),
+                           note="raw files -> db rows")
+            ingest_out = last_out["text"]
+        elif name == "04_bootstrap_kit":
+            rc = _recorded(step, input_count=audit.count_rows(db),
+                           output_fn=lambda: audit.count_md(kit),
+                           note="db rows -> kit files (different units, new_count is null)",
+                           same_unit=False)
+        else:
+            rc = _recorded(step, input_count=audit.count_rows(db),
+                           output_fn=lambda: audit.count_rows(db),
+                           note="db unchanged; candidates are not materialized here")
+            match_out = last_out["text"]
+        if rc != 0:
+            return rc
     backfill_script = _script("05_deep_backfill.py")
     if backfill_script.is_file():
-        rc, l2_out = _run_capture([
+        rc, l2_out = _run_or_capture([
             sys.executable, "-X", "utf8", str(backfill_script),
             "--profiles", str(kit), "--first-pass", str(report),
             "--db", str(db), "--out", str(l2), "--broad",
@@ -527,10 +627,12 @@ def build(args: argparse.Namespace) -> int:
     apply_script = _script("08_l2_apply.py")
     if args.apply_unsigned and apply_script.is_file() and (l2 / "l2_profile_patches").is_dir():
         kit_next = pathlib.Path(args.kit_next).expanduser() if args.kit_next else kit.parent / "kit_next"
-        rc, _apply_out = _run_capture([
-            sys.executable, "-X", "utf8", str(apply_script),
-            "--kit", str(kit), "--l2", str(l2), "--out", str(kit_next),
-        ])
+        rc = _recorded([sys.executable, "-X", "utf8", str(apply_script),
+                        "--kit", str(kit), "--l2", str(l2), "--out", str(kit_next)],
+                       name="08_l2_apply", input_count=audit.count_candidates(l2),
+                       output_fn=lambda: audit.count_md(kit_next),
+                       note="candidates -> kit_next files (different units, new_count is null)",
+                       same_unit=False)
         if rc != 0:
             return rc
         kit = kit_next
@@ -549,9 +651,9 @@ def build(args: argparse.Namespace) -> int:
                 graph_out = step_out
             if rc != 0:
                 return rc
-    rc, validate_out = _run_capture(
+    rc, validate_out = _run_or_capture(
         [sys.executable, "-X", "utf8", str(_script("03_validate_kit.py")),
-         "--target", str(kit), "--strict"]
+         "--target", str(kit), "--strict", "--raw-root", str(raw)]
         + (["--enforce-score"] if getattr(args, "enforce_score", False) else [])
     )
     # Issue #90: a fresh draft is always pending personal review; confirmation
@@ -584,6 +686,8 @@ def build(args: argparse.Namespace) -> int:
                         review_status=REVIEW_PENDING)
     path = _write_receipt("build", payload)
     print("BUILD_OK" if rc == 0 else "BUILD_FAIL")
+    if ledger is not None:
+        print(f"LEDGER {ledger}")
     print("receipt:", path)
     return rc
 
@@ -708,6 +812,8 @@ def backfill(args: argparse.Namespace) -> int:
         cmd.append("--confirm")
     if args.broad:
         cmd.append("--broad")
+    if getattr(args, "init_signing_key", False):
+        cmd.append("--init-signing-key")
     return _run(cmd)
 
 
@@ -866,9 +972,13 @@ def main() -> int:
     p.add_argument("--l2", default=str(WORK / "layer2"))
     p.add_argument("--report", default=str(WORK / "backfill_candidates.md"))
     p.add_argument("--query", default="项目", help="keyword used for the final FTS recall step")
+    p.add_argument("--keywords", nargs="*", default=None,
+                   help="first-reflow exact keywords; derive them from the interview, not the fixed defaults")
     p.add_argument("--interview", "--answers", dest="interview", default=None,
                    help="访谈目录（answers.md + stage-N.md；兼容 round-N.md）或单个 answers.md；"
-                        "访谈答案作为 A 级基准入稿，raw 回填只作补证")
+                        "访谈答案作为 A 级基准入稿，raw 回填只作补证；不传时自动探测 work/interview")
+    p.add_argument("--no-interview", action="store_true",
+                   help="显式关闭访谈自动探测（只做 raw 初稿）")
     p.add_argument("--skip-retrieval", action="store_true", help="skip the temporal/graph/FTS index step")
     p.add_argument("--apply-unsigned", dest="apply_unsigned", action="store_true", default=True,
                    help="apply L2 candidates as a pending zone in kit_next (default)")
@@ -878,6 +988,8 @@ def main() -> int:
                    help="output of the unsigned layer-2 pending zone (default: <kit parent>/kit_next)")
     p.add_argument("--enforce-score", action="store_true",
                    help="fail when the issue #96 scorecard misses a threshold (default: advisory)")
+    p.add_argument("--ledger", default=None,
+                   help="append one JSONL row per step to this pipeline ledger (issue #145)")
     p.set_defaults(func=build)
 
     p = sub.add_parser("l2-apply", help="apply L2 candidates as an unsigned pending zone")
@@ -911,6 +1023,8 @@ def main() -> int:
     p.add_argument("--apply-signed", action="store_true")
     p.add_argument("--confirm", action="store_true")
     p.add_argument("--broad", action="store_true", help="also propose durable records not cited by the kit")
+    p.add_argument("--init-signing-key", action="store_true",
+                   help="create the per-user signing key once; required before signing")
     p.set_defaults(func=backfill)
 
     p = sub.add_parser("package", help="build a release zip without .git/work")
@@ -919,8 +1033,10 @@ def main() -> int:
 
     p = sub.add_parser("coverage", help="reconcile raw export count against session list count (#93)")
     p.add_argument("--raw", default=str(WORK / "raw"))
-    p.add_argument("--expected", type=int, required=True)
-    p.add_argument("--list", dest="manifest", default=None, help="optional session title manifest")
+    p.add_argument("--expected", type=int, required=True,
+                   help="平台会话列表页看到的会话总数（不是导出文件数；一个会话可能导出多个文件）")
+    p.add_argument("--list", dest="manifest", default=None, metavar="TITLES.txt",
+                   help="可选：每行一个会话标题的清单；示例 `xh.py coverage --expected 938 --list titles.txt`")
     p.set_defaults(func=coverage)
 
     p = sub.add_parser("status", help="show work dirs and scripts; optional custom dataset views (#99)")

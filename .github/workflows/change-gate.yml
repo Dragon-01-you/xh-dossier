@@ -1,0 +1,53 @@
+name: Change gate
+
+on:
+  pull_request:
+
+jobs:
+  before-after-ledger:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependency
+        run: python -m pip install --upgrade pip pytest
+
+      - name: Require before/after ledger for every script change
+        run: |
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          git diff --name-status "FETCH_HEAD...HEAD" > /tmp/changed.txt
+          cat /tmp/changed.txt
+          # A release PR that merges a long-lived branch carries commits that were
+          # gated by their own PRs. Those files are listed for review but not gated
+          # again; this job enforces records only for scripts the PR's own commits
+          # touch on top of the newest merge.
+          newest_merge=$(git rev-list --first-parent --merges --max-count=1 "FETCH_HEAD..HEAD")
+          if [ -n "$newest_merge" ]; then top_range="$newest_merge..HEAD"; else top_range="FETCH_HEAD..HEAD"; fi
+          git log --no-merges --name-status --format= "$top_range" \
+            | awk -F'\t' 'NF >= 2 && $1 ~ /^[AMDRC]/ { print $1"\t"$NF }' \
+            | sort -u > /tmp/changed_top.txt
+          echo "--- scripts changed by this PR's own commits ---"
+          cat /tmp/changed_top.txt
+          if [ -n "$newest_merge" ]; then
+            echo "--- carried by the merge (already gated on their branch; document any conflict resolution in the PR body) ---"
+            for m in $(git rev-list --first-parent --merges "FETCH_HEAD..HEAD"); do
+              while IFS= read -r path; do
+                if git diff --quiet "$m^1" "$m" -- "$path" \
+                   || git diff --quiet "$m^2" "$m" -- "$path"; then
+                  continue
+                fi
+                printf 'REVIEW\t%s\n' "$path"
+              done < <(git diff --name-only "$m^1" "$m")
+            done
+          fi
+          python -X utf8 scripts/15_change_gate.py --changed /tmp/changed_top.txt
+
+      - name: Gate self-test
+        run: python -X utf8 -m pytest tests/test_change_gate.py -q

@@ -1,6 +1,6 @@
-# XH-Dossier · 跨平台 AI 入职说明书全流程开源包
+# XH-Dossier · 跨平台 AI 上下文收敛工具（产出 6 份待本人签字档案）
 
-> 把散落在二三十个聊天窗口里的 Context（眼前临时桌面），收敛为随身携带的 **6 份可迁移个人 Memory（入职档案）**。
+> 把散落在二三十个聊天窗口里的 Context（眼前临时桌面），收敛为随身携带的 **6 份可迁移 Memory（待本人签字的档案）**。
 > 适用于 **任何本地 Agent**（Antigravity / Claude Code / Codex / Cursor / Hermes）以及 **网页端对话模型**（豆包 / DeepSeek / ChatGPT / Kimi）。
 
 [![CI](https://github.com/Dragon-01-you/xh-dossier/actions/workflows/ci.yml/badge.svg)](https://github.com/Dragon-01-you/xh-dossier/actions/workflows/ci.yml)
@@ -8,15 +8,44 @@
 
 ---
 
+## 零、一句话开始（1129 视频同款入口）
+
+打开任意本地 Agent（Antigravity / Claude Code / Codex / Cursor / Hermes 等），把下面这句**原样整句**发给它，它会自己下载仓库、读仓库规矩，再按访谈技能主动采访你，带你建好 6 份档案：
+
+```text
+帮我下载并配置 github.com/Dragon-01-you/xh-dossier，按访谈技能带我建好 6 份档案
+```
+
+不需要你提前装 Python、不需要自己 clone：装环境、跑 `doctor`、建 `work/` 目录都由 Agent 代做。你只需要回答访谈问题、在关键处拍板。
+
+**没有本地 Agent 的备选**：用网页端 AI（豆包 / DeepSeek / ChatGPT / Kimi）打开 [prompts/01_web_ai_interviewer.md](prompts/01_web_ai_interviewer.md)，整段复制提示词发送，聊完拿到 6 份档案初稿。
+
+### 1129 视频 8 步 ↔ 仓库对照
+
+| 视频步骤 | 对应阶段 | 仓库入口 | 这一步做什么 |
+|---|---|---|---|
+| **01 下载配置** | 准备 | 本 README「三、安装预检」+ `scripts/00_doctor.py` | 下载仓库、确认 Python 3.11+ 与 FTS5 可用，`DOCTOR_OK` 即就绪 |
+| **02 主动访谈** | Stage 1 | [skills/onboarding-interviewer/SKILL.md](skills/onboarding-interviewer/SKILL.md) | 本地 Agent 按 **6 个阶段**推进，每个阶段先问 2–3 个种子问题，先由本人拍板基准坐标 |
+| **03 汇总多端来源** | Stage 2 | [docs/02-multi-platform-export.md](docs/02-multi-platform-export.md) | 盘点网页端 / 本地端 / 语音笔记，原件只读归入 `work/raw/`（本地目录，不进 Git） |
+| **04 网页导出扩展** | Stage 2 | `scripts/00_export_wizard.py` + `scripts/10_export_gate.py` | 装 ScriptCat + AfterChat、开好「允许运行用户脚本」，先过导出闸门再入库 |
+| **05 真实记录核对** | Stage 3 | `scripts/01_clean_and_index.py` | 清洗去重建 SQLite FTS5 冷库，`--query` 直查精确原话，不靠 AI 瞎总结 |
+| **06 关键信息与时间线完善** | Stage 3 | `scripts/02_four_way_match.py` → `work/backfill_candidates.md` | 四路匹配 + 主宾/否定防误报，按原文编号与时间线核实回填，把 `[待确认]` 转正 |
+| **07 产出 6 份核心文件 + 可选知识库** | Stage 4 | [templates/](templates/) + `scripts/03_validate_kit.py` | 对照模板定稿 6 份文件并 `--strict` 校验；外部知识库指向写进 `00-总入口索引.md` |
+| **08 跨端同步 / 网页端 AI 设定** | Stage 4 | `AGENTS.md` + [prompts/01_web_ai_interviewer.md](prompts/01_web_ai_interviewer.md) | `AGENTS.md` 贴进网页端系统设定、5 份档案挂载；本地 Agent 整仓加载，跨端共用同一套记忆 |
+
+> 全流程一条命令可跑通：`python -X utf8 scripts/xh.py build --raw work/raw --db work/unified_index.db --kit work/kit --l2 work/layer2 --report work/backfill_candidates.md --interview work/interview`。
+
+---
+
 ## 一、为什么常有人疑惑“到底是 5 份还是 6 份”？
 
 ```text
-整套说明书 = 1 份 AI 总规矩 + 5 份个人核心档案（共 6 份文件）
+整套档案 = 1 份 AI 合作规矩 + 5 份本人核心档案（共 6 份文件）
   ├── AGENTS.md                 ← 给 AI 看的合作站位、防瞎编底线与工作协议
   └── 5 份个人核心档案（00~04）
         ├── 00-总入口索引.md    ← 读取顺序 + 外部知识库指向
         ├── 01-身份与当前主线.md ← 稳定个人事实 + 当前专注主线 + 彻底放弃项
-        ├── 02-核心判断准则.md   ← 遇事怎么取舍（全包最核心的一份）
+        ├── 02-核心判断准则.md   ← 遇事怎么取舍（全套最核心的一份）
         ├── 03-硬规则与表达黑话.md ← 说话习惯 + 常见别名/语音口误词典
         └── 04-正反例避坑账.md   ← 试过有效的正例 + 必拦截的真实踩坑反例
 ```
@@ -47,6 +76,7 @@
 > - 要让 Agent 真的控制浏览器，再加 [sctl Browser](https://microsoftedge.microsoft.com/addons/detail/sctl-browser/nbmnkdfbjdhbdjjffgkocfdkemockepa) + [sctl](https://github.com/scriptscat/sctl)；AfterChat 本身不能控制浏览器。
 
 详见 [docs/02-multi-platform-export.md](docs/02-multi-platform-export.md)，或先运行仓库内置的同意门禁引导脚本 `python -X utf8 scripts/00_export_wizard.py --browser edge` 获取开源扩展 **ScriptCat（脚本猫）** 官方安装入口。导出前先跑 `python -X utf8 scripts/10_export_gate.py --raw work/raw/afterchat --download-dir "你的下载目录"`；没有真实 `.md`/`.zip` 就停，不进入入库。
+**导出按钮谁点（P14）**：正常路径是**本人**在聊天页点 AfterChat 的导出菜单，文件才会落到 `work/raw`；Agent 不能替你登录，也不能替你点这个按钮。只有在没有扩展、或扩展装不上时，才走**零扩展 DOM 兜底**：由 Agent 打开已登录的聊天页，用 `scripts/dom_export.js` 在浏览器控制台导出当前会话为 Markdown。两条路径都失败时，停在 `EXPORT_DIR_MISSING` / `EXPORT_BUTTON_MISSING`，先修环境，不要拿空目录继续跑。
 **⚠️ 装扩展只是装了「引擎」，还必须装一个「导出脚本」才干活**：多平台推荐 **AfterChat**（GreasyFork #589622，约 30 平台），单平台备选见指南里的「按平台选脚本」表。另一个高频坑是浏览器的「下载前询问保存位置」——导出跑完会弹系统「另存为」窗口，需本人点保存，否则进度看似卡住、文件不落地。
 **网络退路**：浏览器商店、scriptcat.org 或 GreasyFork 打不开 / 超时时，引擎 ScriptCat 可直连 GitHub 开源发布页下载压缩包（向导加 `--download-release`）；按平台与场景的主路径 / 备选路径见指南「网络场景退路」一节。
 **⚠️ 浏览器开关最容易卡住的一步**：
@@ -61,7 +91,7 @@
 4. **跨簇模式磁铁 + 防误报门禁**：回原空间全盘扫描重复踩坑，自动拦截**主宾反转**（“我没听懂” vs “你没理解我”）与**否定词钝感**（“先别做” vs “直接做”），按分层抽样导出带 `[REC-xxxx]` 原文编号的 `backfill_candidates.md` 供人核实回填。
 
 ### Stage 4：6 件套验收与跨端挂载
-- 使用 [templates/](templates/) 中的 6 份空白模板（1 份 `AGENTS.md` + 5 份个人档案 `00~04`）定稿自己的手册，并用 `python -X utf8 scripts/03_validate_kit.py --target <目录> --strict` 检查是否还有未填占位符、空话或本地路径隐私泄露。
+- 使用 [templates/](templates/) 中的 6 份空白模板（1 份 `AGENTS.md` + 5 份本人档案 `00~04`）定稿自己的 6 份档案，并用 `python -X utf8 scripts/03_validate_kit.py --target <目录> --strict` 检查是否还有未填占位符、空话或本地路径隐私泄露。
 
 ---
 
@@ -121,7 +151,7 @@ python -X utf8 scripts/99_smoke.py        # 输出 SMOKE_OK 即流水线可用�
   ```
 
   或下载 `.tar.gz` 包后：`tar -xzf 发布包.tar.gz -C 目标目录`。
-- **Windows 主路径**：资源管理器右键“全部解压”（Expand-Archive / .NET），或 `python -m zipfile -e 发布包.zip 目标目录`。
+- **Windows 主路径**：资源管理器右键“全部解压”（Expand-Archive / .NET），或 `python -m zipfile -e 发布包.zip 目标目录`。**不要用 `tar -xf 发布包.zip` 解 zip**：Windows 自带 bsdtar 会把中文名按 OEM 代码页处理，照样出乱码；`tar` 只用于 `.tar.gz`。
 - **退路**：`bsdtar -xf 发布包.zip`（libarchive，认 UTF-8）。`unzip -O UTF-8` 只是 Debian/Ubuntu 的本地补丁，不是上游标准，部分发行版没有这个选项，不能当主路径。
 
 `doctor` 会把两类问题分开报：**“文件名编码损坏（文件其实在，不是缺模板）”** 表示文件在、只是名字乱码，按上面命令重新解压即可；**“缺少必需文件”** 才是仓库真的不完整。
@@ -154,4 +184,4 @@ python -m pytest -v
 ## 四、给其他 AI / Agent 使用本仓库的接入方式
 
 - **仓库自带工程规范**：根目录已按 [AGENTS.md](AGENTS.md)、[GLOSSARY.md](GLOSSARY.md)、[docs/adr/](docs/adr/) 与 `.scratch/` 约定配齐。
-- **任意本地 Agent 接管**：告诉它：“请读取仓库根目录的 `AGENTS.md` 与 `skills/onboarding-interviewer/SKILL.md`，带我跑完个人入职说明书建档、清洗并运行 `03_validate_kit.py` 验收。”
+- **任意本地 Agent 接管**：告诉它：“请读取仓库根目录的 `AGENTS.md` 与 `skills/onboarding-interviewer/SKILL.md`，带我跑完 6 份档案的访谈建档、清洗并运行 `03_validate_kit.py` 验收。”
