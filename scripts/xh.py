@@ -27,6 +27,7 @@ from datetime import datetime, timezone, timedelta
 from archive_io import diagnose_missing, encoding_error_message
 
 audit = importlib.import_module("12_pipeline_audit")
+envmod = importlib.import_module("00_env_check")
 INTERVIEW = importlib.import_module("interview_source")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -488,6 +489,8 @@ def doctor(args: argparse.Namespace) -> int:
     if not any(browsers.values()):
         warnings.append("no Edge/Chrome found; browser export needs a human/browser Agent")
 
+    gates_pending_n = gates_pending(root)
+
     payload = _receipt(
         "doctor",
         not errors,
@@ -498,6 +501,7 @@ def doctor(args: argparse.Namespace) -> int:
         sample_raw_count=sample_count,
         work_writable=work_writable,
         browsers=browsers,
+        gates_pending=gates_pending_n,
         errors=errors,
         warnings=warnings,
     )
@@ -509,7 +513,406 @@ def doctor(args: argparse.Namespace) -> int:
         print("ERROR:", err)
     for warning in warnings:
         print("WARN:", warning)
+    if gates_pending_n is not None:
+        print(f"GATES_PENDING n={gates_pending_n}")
     return 0 if not errors else 1
+
+
+# ---------------------------------------------------------------------------
+# Batch 3 (2026-12-04): env-check readiness + retro gate candidates.
+#
+# Hard rules for this layer:
+# - env-check never lies about readiness: every missing piece prints [GAP]
+#   with evidence, next step, and who has to act (Agent 可做 / 必须本人点一下).
+# - retro only emits a *candidate skeleton*. Machine lines are extracted
+#   mechanically from the receipt / ledger; every judgment paragraph stays a
+#   `<!-- 芯火本人填写 -->` placeholder. The Agent does not draft the verdict.
+# ---------------------------------------------------------------------------
+
+GATES_DIR = pathlib.Path("docs") / "gates"
+GATE_STATUS_PENDING = "候选·未落地"
+
+
+def _resolve_root(args: argparse.Namespace) -> pathlib.Path:
+    raw = getattr(args, "root", None)
+    return pathlib.Path(raw).expanduser() if raw else ROOT
+
+
+def _count_dir_files(folder: pathlib.Path) -> int:
+    if not folder.is_dir():
+        return 0
+    return sum(1 for p in folder.iterdir() if p.is_file())
+
+
+def _probe_python_fts5() -> tuple[bool, str]:
+    """Reusable Python/FTS5 probe: return (ok, evidence). Never opens a browser."""
+    if sys.version_info < (3, 11):
+        return False, f"Python {sys.version.split()[0]}（需 >=3.11）"
+    try:
+        con = sqlite3.connect(":memory:")
+        try:
+            con.execute("CREATE VIRTUAL TABLE _env_fts USING fts5(body, tokenize='trigram')")
+            con.execute("INSERT INTO _env_fts(body) VALUES (?)", ("你好世界hello",))
+            hits = con.execute(
+                "SELECT count(*) FROM _env_fts WHERE body MATCH ?", ("你好世",)
+            ).fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        return False, f"SQLite FTS5 不可用：{exc}"
+    if hits < 1:
+        return False, "FTS5 建表成功但查询无结果，索引能力异常"
+    return True, (
+        f"Python {sys.version.split()[0]}；SQLite {sqlite3.sqlite_version} "
+        "FTS5+trigram 建表 / 插入 / 查询通过"
+    )
+
+
+def env_check(args: argparse.Namespace) -> int:
+    """Non-interactive readiness scan for the reflow environment.
+
+    Reuses the filesystem probes from `00_env_check.py`; this function never
+    launches a browser and never waits for console input.
+    """
+    root = _resolve_root(args)
+    browser = getattr(args, "browser", "edge")
+    download_override = (
+        pathlib.Path(args.download_dir).expanduser()
+        if getattr(args, "download_dir", None)
+        else None
+    )
+    checks: list[dict[str, object]] = []
+
+    # 1. Userscript manager extension (ScriptCat / Tampermonkey) present?
+    managers = envmod.detect_managers(browser)
+    if managers:
+        names = ", ".join(sorted({m["name"] for m in managers}))
+        profiles = ", ".join(sorted({m["profile"] for m in managers}))
+        checks.append({
+            "ok": True,
+            "name": "扩展（ScriptCat/Tampermonkey）",
+            "evidence": f"检测到 {names}（{profiles}）",
+            "next": "无需动作；继续核对下方用户脚本开关与导出脚本。",
+            "owner": "必须本人点一下",
+        })
+    else:
+        checks.append({
+            "ok": False,
+            "name": "扩展（ScriptCat/Tampermonkey）",
+            "evidence": f"未在 {browser} 用户数据目录检测到脚本管理器扩展目录",
+            "next": "到 edge://extensions 或 chrome://extensions 确认；未装则从官方商店安装 ScriptCat（脚本猫）或 Tampermonkey。",
+            "owner": "必须本人点一下",
+        })
+
+    # 2. AfterChat userscript clue inside the manager storage.
+    afterchat = envmod.detect_afterchat(browser)
+    if afterchat["found"]:
+        checks.append({
+            "ok": True,
+            "name": "导出脚本（AfterChat）",
+            "evidence": "检测到 AfterChat 存储：" + "; ".join(afterchat["hits"][:3]),
+            "next": "无需动作。",
+            "owner": "必须本人点一下",
+        })
+    else:
+        checks.append({
+            "ok": False,
+            "name": "导出脚本（AfterChat）",
+            "evidence": "未在脚本管理器 LevelDB 中检索到 AfterChat 线索",
+            "next": "在管理器面板确认脚本已安装且处于启用；未装则从 GreasyFork #589622 安装 AfterChat。",
+            "owner": "必须本人点一下",
+        })
+
+    # 3. Userscript permission toggle. The real toggle lives in extension
+    # LevelDB and cannot be read from disk; best-effort proxy is the browser
+    # Preferences developer_mode flag. Anything uncertain is reported GAP,
+    # never assumed OK.
+    if managers:
+        dev_mode: bool | None = None
+        for profile in envmod.profile_dirs(browser):
+            prefs = envmod._read_preferences(profile)
+            dev_mode = bool((prefs.get("extensions") or {}).get("ui", {}).get("developer_mode"))
+            break
+        if dev_mode:
+            perm_ok, perm_evidence = True, "Preferences 探测到开发者模式已开；用户脚本开关仍请在扩展详情页目视确认"
+            perm_next = "若仍导不出，进扩展详情页核对「允许运行用户脚本」开关是否打开。"
+        else:
+            perm_ok, perm_evidence = False, "Preferences 未显式记录开发者模式；开关存于扩展 LevelDB，Agent 无法从磁盘直接读出"
+            perm_next = "在扩展管理页打开开发者模式，并在脚本管理器详情页打开「允许运行用户脚本」「允许访问文件网址」。"
+    else:
+        perm_ok, perm_evidence = False, "未先检测到脚本管理器，用户脚本开关无从核对"
+        perm_next = "先装好脚本管理器，再到扩展详情页打开「允许运行用户脚本（Allow User Scripts）」。"
+    checks.append({
+        "ok": perm_ok,
+        "name": "用户脚本权限开关",
+        "evidence": perm_evidence,
+        "next": perm_next,
+        "owner": "必须本人点一下",
+    })
+
+    # 4. Export download directory writable?
+    settings = envmod.download_settings(browser, override=download_override)
+    export_dir = settings["directory"]
+    writable, write_detail = envmod.writable_directory(export_dir)
+    if writable:
+        checks.append({
+            "ok": True,
+            "name": "导出目录可写",
+            "evidence": f"{export_dir}（{write_detail}）",
+            "next": "无需动作；导出文件先落这里，再归入 work/raw。",
+            "owner": "Agent 可做",
+        })
+    else:
+        checks.append({
+            "ok": False,
+            "name": "导出目录可写",
+            "evidence": f"{export_dir}：{write_detail}",
+            "next": "Agent 可先换一个可写目录探测；若原目录被系统只读 / 占用，需本人在系统设置里放开权限。",
+            "owner": "必须本人点一下",
+        })
+
+    # 5. work/raw already holds exported originals?
+    raw_dir = root / "work" / "raw"
+    raw_n = _count_dir_files(raw_dir)
+    if raw_n > 0:
+        checks.append({
+            "ok": True,
+            "name": "work/raw 已有原件",
+            "evidence": f"{raw_dir}（{raw_n} 个文件）",
+            "next": "无需动作；入库前保持原件只读。",
+            "owner": "Agent 可做",
+        })
+    else:
+        checks.append({
+            "ok": False,
+            "name": "work/raw 已有原件",
+            "evidence": f"{raw_dir} 不存在或为空",
+            "next": "本人在聊天页用 AfterChat 导出会话原件放入 work/raw；Agent 不能替你登录或点导出按钮。",
+            "owner": "必须本人点一下",
+        })
+
+    # 6. work/interview already holds the six-stage interview?
+    iv_dir = root / "work" / "interview"
+    iv_n = _count_dir_files(iv_dir)
+    if iv_n > 0:
+        checks.append({
+            "ok": True,
+            "name": "work/interview 已有访谈",
+            "evidence": f"{iv_dir}（{iv_n} 个文件）",
+            "next": "无需动作。",
+            "owner": "Agent 可做",
+        })
+    else:
+        checks.append({
+            "ok": False,
+            "name": "work/interview 已有访谈",
+            "evidence": f"{iv_dir} 不存在或为空",
+            "next": "本人按 6 阶段访谈回答，产物存 work/interview；Agent 只能提问，不能替你拍板。",
+            "owner": "必须本人点一下",
+        })
+
+    # 7. Python / SQLite FTS5 usable?
+    py_ok, py_evidence = _probe_python_fts5()
+    checks.append({
+        "ok": py_ok,
+        "name": "Python / SQLite FTS5",
+        "evidence": py_evidence,
+        "next": "无需动作。" if py_ok else "Agent 可先更换可用 Python 环境探测；低版本或缺 FTS5 的安装需本人操作。",
+        "owner": "Agent 可做" if py_ok else "必须本人点一下",
+    })
+
+    gaps = [c for c in checks if not c["ok"]]
+    for c in checks:
+        token = "OK" if c["ok"] else "GAP"
+        print(f"[{token}] {c['name']}: {c['evidence']}")
+        print(f"      下一步：{c['next']}")
+        print(f"      归属：{c['owner']}")
+    print()
+    payload = _receipt(
+        "env-check",
+        not gaps,
+        browser=browser,
+        root=str(root),
+        gaps=[c["name"] for c in gaps],
+        checks=[{"name": c["name"], "ok": bool(c["ok"])} for c in checks],
+    )
+    _write_receipt("env-check", payload)
+    if gaps:
+        print(f"ENVCHECK_GAP n={len(gaps)}")
+        return 1
+    print("ENVCHECK_OK")
+    return 0
+
+
+def _slug_topic(topic: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9一-鿿]+", "-", topic.strip()).strip("-").lower()
+    return slug or "topic"
+
+
+def _read_receipt_facts(receipt_path: pathlib.Path) -> tuple[list[str], list[str]]:
+    """Mechanically extract fact lines + failing ledger steps. No judgment."""
+    facts: list[str] = []
+    failed: list[str] = []
+    if not receipt_path.is_file():
+        facts.append(f"回执文件未找到：{receipt_path}（未从回执提取到字段）")
+        return facts, failed
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        facts.append(f"回执无法解析：{receipt_path}（{exc}）")
+        return facts, failed
+    fields = ["ok", "at", "raw", "db", "kit", "l2", "report", "interview", "summary", "review_status"]
+
+    def _fmt(value: object) -> str:
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        return str(value)
+
+    parts = [f"{k}={_fmt(receipt.get(k))}" for k in fields if k in receipt]
+    facts.append("回执字段：" + "；".join(parts))
+    ledger = receipt_path.parent / "io_ledger.jsonl"
+    if ledger.is_file():
+        for row in audit.read_ledger(ledger):
+            if row.get("exit_code") not in (0, None):
+                failed.append(
+                    f"step={row.get('step')} exit_code={row.get('exit_code')} "
+                    f"seconds={row.get('seconds')} note={row.get('note')}"
+                )
+    if not failed:
+        failed.append("（台账里没有 exit_code≠0 的步骤；失败信息若在终端输出，需本人回填）")
+    return facts, failed
+
+
+def _read_notes(notes_path: pathlib.Path | None) -> list[str]:
+    if notes_path is None or not notes_path.is_file():
+        return []
+    lines = [ln.strip() for ln in notes_path.read_text(encoding="utf-8", errors="replace").splitlines()]
+    return [ln for ln in lines if ln and not ln.startswith("#")]
+
+
+def _gates_index_path(root: pathlib.Path) -> pathlib.Path:
+    return root / GATES_DIR / "INDEX.md"
+
+
+def _index_rows(index_path: pathlib.Path) -> list[list[str]]:
+    rows: list[list[str]] = []
+    if not index_path.is_file():
+        return rows
+    for line in index_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if not cells:
+            continue
+        if set("".join(cells)) <= set("-: "):
+            continue  # markdown separator row
+        if cells[0] in {"日期", "date"}:
+            continue
+        rows.append(cells)
+    return rows
+
+
+def gates_pending(root: pathlib.Path) -> int | None:
+    """Count candidate gates still `未落地`; None when INDEX.md does not exist."""
+    index_path = _gates_index_path(root)
+    if not index_path.is_file():
+        return None
+    pending = 0
+    for cells in _index_rows(index_path):
+        if len(cells) >= 3 and "未落地" in cells[2]:
+            pending += 1
+    return pending
+
+
+def retro(args: argparse.Namespace) -> int:
+    """Build a candidate gate skeleton from a build receipt.
+
+    The machine only copies receipt / ledger facts into the file; every
+    judgment paragraph is a placeholder for 芯火本人 to fill. Re-running the
+    same topic refuses to overwrite an existing skeleton.
+    """
+    root = _resolve_root(args)
+    topic = args.topic.strip()
+    if not topic:
+        print("RETRO_ERROR: --topic 不能为空")
+        return 2
+
+    if args.from_run:
+        receipt_path = pathlib.Path(args.from_run).expanduser()
+        if not receipt_path.is_absolute():
+            receipt_path = root / receipt_path
+    else:
+        receipt_path = root / "work" / "xh-build.json"
+    notes_path = pathlib.Path(args.notes).expanduser() if args.notes else None
+
+    facts, failed_steps = _read_receipt_facts(receipt_path)
+    notes = _read_notes(notes_path)
+
+    date_str = _now()[:10]
+    slug = _slug_topic(topic)
+    gates_dir = root / GATES_DIR
+    gates_dir.mkdir(parents=True, exist_ok=True)
+    target = gates_dir / f"{date_str}-{slug}.md"
+
+    if target.is_file():
+        print(f"RETRO_SKIP_EXISTS {target}")
+        print("同名门禁候选已存在：不覆盖已有正文。如需修订，请本人直接编辑该文件。")
+        return 0
+
+    fact_lines = "\n".join(f"- {f}（机器提取，待本人判断）" for f in facts)
+    failed_lines = "\n".join(f"- {f}" for f in failed_steps)
+    notes_block = "\n".join(f"> {ln}" for ln in notes) if notes else "> （未提供 --notes；本人手写备注留空）"
+
+    body = f"""# 门禁候选：{topic}（{date_str}）
+
+> 状态：{GATE_STATUS_PENDING}。本文件由 `xh.py retro` 从回执 / 台账机械提取事实行；判断性结论必须由本人填写，机器不代写“这次错在哪 / 该加什么检查”。
+
+## 这次错在哪
+
+### 机器提取（待本人判断，不是定稿结论）
+
+{fact_lines}
+
+### 台账里的失败步骤（exit_code≠0）
+
+{failed_lines}
+
+### 本人手写备注（原样收录，机器未改写）
+
+{notes_block}
+
+<!-- 芯火本人填写：这次到底错在哪、哪些是真教训、哪些只是偶发；机器提取的事实行需本人判断后再定稿 -->
+
+## 该加什么检查
+
+<!-- 芯火本人填写：下次开局 / doctor / 校验器要自动挡住什么；能落进命令或规则的，写清命令名或规则名 -->
+
+## 怎么验证
+
+<!-- 芯火本人填写：这条检查落地后，用什么样本、什么命令证明它真的拦住了同类问题 -->
+
+## 状态
+
+{GATE_STATUS_PENDING}
+"""
+    target.write_text(body, encoding="utf-8")
+
+    index_path = _gates_index_path(root)
+    rel_file = target.relative_to(gates_dir)
+    rows = _index_rows(index_path)
+    if not any(len(r) >= 4 and r[3] == str(rel_file) for r in rows):
+        if not index_path.is_file():
+            index_path.parent.mkdir(parents=True, exist_ok=True)
+            index_path.write_text(
+                "| 日期 | 主题 | 状态 | 文件 |\n|---|---|---|---|\n", encoding="utf-8")
+        with index_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"| {date_str} | {topic} | {GATE_STATUS_PENDING} | {rel_file} |\n")
+
+    print(f"RETRO_OK {target}")
+    print(f"INDEX: {index_path}")
+    print("说明：正文判断段落是空骨架，需本人填写后再把状态从「候选·未落地」改为落地。")
+    return 0
 
 
 def init(args: argparse.Namespace) -> int:
@@ -1154,6 +1557,19 @@ def main() -> int:
     p = sub.add_parser("doctor", help="check Python/scripts/templates/work")
     p.add_argument("--root", default=None, help="仓库根目录（默认脚本所在仓库根目录，与 00_doctor.py --root 口径一致）")
     p.set_defaults(func=doctor)
+
+    p = sub.add_parser("env-check", help="回流环境就绪度检查（非交互：扩展/权限/导出目录/原件/访谈/Python+FTS5）")
+    p.add_argument("--root", default=None, help="仓库根目录（默认脚本所在仓库根目录）")
+    p.add_argument("--browser", choices=["edge", "chrome"], default="edge")
+    p.add_argument("--download-dir", default=None, help="覆盖待检查的导出目录")
+    p.set_defaults(func=env_check)
+
+    p = sub.add_parser("retro", help="项目复盘：从 build 回执生成候选门禁骨架（判断文字留空给本人）")
+    p.add_argument("--root", default=None, help="仓库根目录（默认脚本所在仓库根目录）")
+    p.add_argument("--from-run", default=None, help="build 回执 JSON（默认 work/xh-build.json）")
+    p.add_argument("--notes", default=None, help="本人手写备注 markdown（可空；原样收录，不改写）")
+    p.add_argument("--topic", required=True, help="本次复盘主题（用于门禁文件名与 INDEX 登记）")
+    p.set_defaults(func=retro)
 
     p = sub.add_parser("init", help="create work dirs and copy the 6 templates")
     p.set_defaults(func=init)
