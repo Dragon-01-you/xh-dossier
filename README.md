@@ -27,7 +27,7 @@
 
 不需要你提前装 Python、不需要自己 clone：装环境、跑 `doctor`、建 `work/` 目录都由 Agent 代做。你只需要回答访谈问题、在关键处拍板。
 
-**没有本地 Agent 的备选**：用网页端 AI（豆包 / DeepSeek / ChatGPT / Kimi）打开 [prompts/01_web_ai_interviewer.md](prompts/01_web_ai_interviewer.md)，整段复制提示词发送，聊完拿到 6 份档案初稿。
+> **网页版访谈只是草稿工具：不进回流、无证据、不可交付。** 没有本地 Agent 时，可用网页端 AI（豆包 / DeepSeek / ChatGPT / Kimi）打开 [prompts/01_web_ai_interviewer.md](prompts/01_web_ai_interviewer.md) 整段复制提示词聊一遍；它产出的只是自言自语式草稿，不能当档案、不能进回流链路、不能对外交付。定稿仍要回到本地 Agent，用 `work/raw` 原件 + 访谈逐条核对、本人签字后才生效。
 
 ### 1129 视频 8 步 ↔ 仓库对照
 
@@ -43,6 +43,8 @@
 | **08 跨端同步 / 网页端 AI 设定** | Stage 4 | `AGENTS.md` + [prompts/01_web_ai_interviewer.md](prompts/01_web_ai_interviewer.md) | `AGENTS.md` 贴进网页端系统设定、5 份档案挂载；本地 Agent 整仓加载，跨端共用同一套记忆 |
 
 > 全流程一条命令可跑通：`python -X utf8 scripts/xh.py build --raw work/raw --db work/unified_index.db --kit work/kit --l2 work/layer2 --report work/backfill_candidates.md --interview work/interview`。
+>
+> `build` 默认要求访谈 A 级基准：0 条访谈事实会以 `INTERVIEW_MISSING` 非零退出；只有显式 `--allow-thin` 才出只有 raw 的薄稿（六份文件与摘要打“非成品，不可交付”标记，下游 `verify` / `package` 拦截）。词表未登记的标签会报 `INTERVIEW_UNKNOWN_LABEL` 并逐行点名出处；评分卡默认强制，`--no-enforce-score` 仅调试用。
 
 ---
 
@@ -74,11 +76,13 @@
 
 ### Stage 1：结构化访谈立底盘（先人拍板，再查旧账）
 - **本地 Agent 用户**：加载 [skills/onboarding-interviewer/SKILL.md](skills/onboarding-interviewer/SKILL.md)，按 **6 个阶段**推进；每个阶段先问 2–3 个种子问题，拿到该阶段目标才进下一阶段（6 个阶段分别对应 `AGENTS.md` + `00~04` 六份文件）。
-- **网页端用户**：复制 [prompts/01_web_ai_interviewer.md](prompts/01_web_ai_interviewer.md) 里的完整提示词直接发给豆包 / DeepSeek / GLM。
+- **网页端（仅草稿）**：可复制 [prompts/01_web_ai_interviewer.md](prompts/01_web_ai_interviewer.md) 里的完整提示词发给豆包 / DeepSeek / GLM 聊一遍；**草稿工具：不进回流、无证据、不可交付**，产出不能直接当档案，定稿必须回到本地 Agent 链路。
 
 ### Stage 2：多平台聊天记录导出（先装扩展，再跑导出）
 
 > **先装再跑，缺一件就停。** 不要假设用户已经装了扩展；也不要因为用户没装就临时做一个自己的后台。直达链接、5 个检查和缺件失败树都放在 [docs/00-install-one-click.md](docs/00-install-one-click.md)。
+>
+> **出口方向**：网页版 AI 窗口里的聊天记录，先按下面的扩展 / 兜底路径导出成 `.md` / `.zip` 原件落进 `work/raw/`，再喂给本地 Agent 清洗入库；留在网页窗口里的对话没有原件、不进回流、不能当证据。导出的原件是回流链路的起点，网页聊天框本身不是证据。
 >
 > - 脚本管理器（Edge）：[Tampermonkey](https://microsoftedge.microsoft.com/addons/detail/tampermonkey/iikmkjmpaadaobahmlepeloendndfphd) 或 [ScriptCat](https://microsoftedge.microsoft.com/addons/detail/%E8%84%9A%E6%9C%AC%E7%8C%AB/liilgpjgabokdklappibcjfablkpcekh)
 > - 导出脚本：[AfterChat（GreasyFork #589622）](https://greasyfork.org/en/scripts/589622-afterchat-llm-chat-exporter) 或 [raw 直装](https://raw.githubusercontent.com/AfterThink/AfterChat-Script/main/afterchat.user.js)
@@ -145,7 +149,7 @@ python -X utf8 scripts/99_smoke.py        # 输出 SMOKE_OK 即流水线可用�
 
 ### 3.0.1 `init` 之后 `work/kit` 是空白模板，`--strict` 报错属正常
 
-`init` 只会把 6 份空白模板复制到 `work/kit/`，里面的 `<...>` 占位符还没填。这时直接跑 `validate --strict` 会报占位符，**这不是安装失败**。下一步：把聊天记录放进 `work/raw/` 后跑 `build`，或先完成 6 个阶段访谈，再做严格校验。
+`init` 只会把 6 份空白模板复制到 `work/kit/`，里面的 `<...>` 占位符还没填。这时直接跑 `validate --strict` 会报占位符，**这不是安装失败**。下一步：先完成 6 个阶段访谈（`work/interview/`），再把聊天记录放进 `work/raw/` 跑 `build`；`build` 默认要求访谈基准，缺访谈会被 `INTERVIEW_MISSING` 拦下，只有显式 `--allow-thin` 才出不可交付的薄稿。
 
 `99_smoke.py` 会在系统临时目录跑通 `01 → 02 → 03` 最小样例，不污染仓库 `work/`，输出 `SMOKE_OK` 即表示清洗、匹配、校验三段流水线都可用。
 
