@@ -1,0 +1,38 @@
+# XH-Dossier
+
+> 你开了很多对话，每个 AI 都从零开始猜你。我们先把你的混乱聊天记录访谈成一份你签过字的档案，让所有 AI 都读它。
+
+## What it produces
+
+- 6 份本人签字的 Markdown 档案：1 份 `AGENTS.md` 协作协议 + 5 份个人核心档案（`00` 总入口索引 / `01` 身份与当前主线 / `02` 核心判断准则 / `03` 硬规则与表达黑话 / `04` 正反例避坑账）。
+- 原料是只读归档的多平台聊天记录；产物是收敛后的档案，不是原始消息备份。
+
+## What distinguishes it
+
+- **可追溯**：入卡结论带 `[REC-xxxx]` 原文编号，可回查聊天原话；SQLite FTS5 冷库精确检索，拦截主宾反转与否定词误报。
+- **本人签字**：访谈答案为 A 级基准；未确认项保持 `[待确认]`，`review --confirm` 才放行，Agent 不能代签。
+- **可迁移**：产物是纯 Markdown，不锁平台；本地 Agent 整仓加载，网页端贴入系统设定即可共用。
+
+## Quick start
+
+在仓库根目录依次执行：
+
+1. `python -X utf8 scripts/xh.py doctor` — 输出 `DOCTOR_OK` 即环境就绪。
+2. 先做访谈：按 `skills/onboarding-interviewer/SKILL.md` 的落盘模板，把答案写进 `work/interview/`（`answers.md` + `stage-N.md`）。
+3. `python -X utf8 scripts/xh.py build` — 访谈事实 → raw 索引 → 6 份初稿 → L2 候选 → 校验。没有访谈事实会被 `INTERVIEW_MISSING` 非零退出挡下；`--allow-thin` 只出不可交付的薄稿。
+4. `python -X utf8 scripts/xh.py review --confirm` — 本人确认后签字放行。
+5. `python -X utf8 scripts/xh.py verify --strict` — 严格门禁校验整套档案。
+
+## Key documents
+
+- [README.md](README.md) — 入口、8 步对照、安装预检与四步落地流水线。
+- [AGENT_START_HERE.md](AGENT_START_HERE.md) — 零环境 Agent 的逐步操作手册。
+- [AGENT_MAP.md](AGENT_MAP.md) — 项目地图：S0–S7 阶段、目录/命令、卡点分流。
+- [skills/onboarding-interviewer/SKILL.md](skills/onboarding-interviewer/SKILL.md) — 6 阶段访谈技能契约。
+- [docs/six-file-kit-v2.md](docs/six-file-kit-v2.md) — 六份档案设计 v2（薄 AGENTS + 热链接总索引）。
+- [docs/core-reflow.md](docs/core-reflow.md) — 两次回流技术合同。
+- [docs/message-l2.md](docs/message-l2.md) — L2 信息架构：三支柱、异议回应与边界。
+
+## Scope note
+
+- 不是给开发者接入的记忆 API；不是自动记忆系统；不是聊天记录备份工具。
