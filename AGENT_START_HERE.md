@@ -182,6 +182,19 @@ python -X utf8 scripts/xh.py verify --kit work/kit --strict
 如果看到 `VALIDATE_OK_SCORECARD_FAIL`，表示结构过了但评分卡没过，按“未完成”处理，继续补事实/裁主线，不要当 `VALIDATE_OK` 发布。评分卡现在默认强制；`--no-enforce-score` 仅调试用。
 盲测包由 `python -X utf8 scripts/xh.py blind --kit work/kit --out work/blind` 生成，只拷六份档案、不带原始聊天 / 访谈 / 数据库；再用一个**全新的** Agent 隔离会话作答 `盲测三问.md`，用 `--score 作答表` 出三问 PASS/FAIL；不能复述判断准则、红线和当前主线，就回到 S1/S6。
 
+`review --confirm` 现在记的是「谁签的 + 六份文件 sha256 + 一个总 digest」，不存密钥。签完再改任何一个档案文件，`verify` 会报 `REVIEW_STALE` 并点名变了的文件（附旧/新哈希前 12 位），要重新签字；老回执（只有 status/at/note）会报 `REVIEW_LEGACY`，按未通过处理。用 `review --show --kit work/kit` 可以直接看这六个哈希。
+
+### S8 第三层：环境就绪与项目复盘
+
+```powershell
+python -X utf8 scripts/xh.py env-check
+python -X utf8 scripts/xh.py retro --topic 上次踩的坑
+```
+
+- `env-check` 只读探测、不弹浏览器、不等输入：逐项给 `[OK]` / `[GAP]` + 证据 + 下一步 + 归属（`Agent 可做` / `必须本人点一下`）。全就绪 `ENVCHECK_OK`（退出 0）；缺项 `ENVCHECK_GAP n=N`（退出 1），不谎报。
+- `retro` 从 `work/xh-build.json` 与台账里机械提取失败步骤，生成 `docs/gates/<日期>-<主题>.md` 候选骨架并登记 `docs/gates/INDEX.md`。`## 这次错在哪` / `## 该加什么检查` / `## 怎么验证` 的判断正文是 `<!-- 芯火本人填写 -->` 空位，机器只提取事实、不代写结论；同主题重跑不覆盖已有正文（`RETRO_SKIP_EXISTS`）。
+- 之后每次 `doctor` 多打一行 `GATES_PENDING n=N`（还没落地的候选门禁条数）；门禁真落地后，把该文件「状态」从 `候选·未落地` 改掉。
+
 ## 4. 快速演示（合成样例，不读你的真实数据）
 
 ```powershell

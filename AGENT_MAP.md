@@ -28,18 +28,25 @@
 
 一句话验收：**换一个没有上下文的 Agent，只给它 6 份档案，它能不能答对你当前的主线、判断准则和硬规则。**
 
-## 2. 七段地图（S0–S7）
+## 2. 七段地图（S0–S7）与第三层（S8）
 
 | 段 | 你要做什么 | 入口 | 产物 | 成功信号 | 失败往哪跳 |
 |---|---|---|---|---|---|
 | S0 体检 | 确认 Python、SQLite FTS5、目录可写、模板齐全 | `python -X utf8 scripts/xh.py doctor` | 终端回执 | `DOCTOR_OK` | 缺 Python → README 3.0；文件名乱码 → `python -m zipfile -e` |
-| S1 访谈 | 6 个阶段问本人，不替本人编答案 | `skills/onboarding-interviewer/SKILL.md` + `work/interview/stage-N.md` | 访谈原文 + 6 份草稿 | `BOOTSTRAP_OK ... interview>0` | 没有访谈 → 先跑 S1；只有 raw → 可先出薄初稿，但不算完成 |
+| S1 访谈 | 6 个阶段问本人，不替本人编答案 | `skills/onboarding-interviewer/SKILL.md` + `work/interview/stage-N.md` | 访谈原文 + 6 份草稿 | `BOOTSTRAP_OK ... interview>0` | 没有访谈 → 先跑 S1；只有 raw 时 `build` 会 `INTERVIEW_MISSING` 非零退出，`--allow-thin` 只出打「非成品，不可交付」标记的薄稿 |
 | S2 导出 | 把本人可见的会话导出成 `.md`/`.zip` | 本人点 AfterChat；或 `scripts/dom_export.js` 零扩展兜底 | `work/raw/` | `EXPORT_OK files=N` | 目录不存在 → `EXPORT_DIR_MISSING`；有 `.crdownload` → `11_finalize_download.py` |
 | S3 清洗 | 原件 → SQLite 冷库；不改写原文 | `python -X utf8 scripts/xh.py ingest --raw work/raw --db work/unified_index.db --query 记错` | `unified_index.db` | `INDEX_OK(N)` | 0 条 → 检查导出格式/编码；不要手写假记录 |
 | S4 匹配 | 查询词从访谈来，关键词/向量/实体/事件多路找候选（精确优先，相似只召回） | `python -X utf8 scripts/xh.py match --db work/unified_index.db --out work/backfill_candidates.md` | 一层候选报告 | `FOUR_WAY_OK` | 候选为空 → 放宽查询词/补导出；不要拿空报告当“没有事实” |
 | S5 六件套 | 生成/校验 6 份档案草稿 | `python -X utf8 scripts/xh.py build --raw work/raw --db work/unified_index.db --kit work/kit --l2 work/layer2` | `work/kit/` + `work/kit_next/` | `VALIDATE_OK` | `VALIDATE_FAIL` → 按报错补槽位/删假引用；`SCORECARD_FAIL` → 看 `docs/scorecard.md` |
 | S6 二次回流 | 在已有 6 份上接图 + 时间线，补缺口/找冲突；能回 6 份就回，回不去进知识库候选；逐条签字 | `python -X utf8 scripts/xh.py backfill --profiles work/kit --first-pass work/backfill_candidates.md --db work/unified_index.db --out work/layer2` | `work/layer2/` 候选 + `l2_review.jsonl` + `knowledge_candidates.md` | `L2_BACKFILL_OK`；签字后 `APPLY_SIGNED applied=N` | 签名被拒 → `SIGNING_KEY_MISSING` / `SIGNATURE_INVALID`；先 `--init-signing-key`，不要手改 ledger |
-| S7 验收 | 本人复核 + 独立 Agent 盲测 + 交付 | `python -X utf8 scripts/xh.py review --confirm --kit work/kit` → `verify --strict` → `blind` | `review.json` + 盲测三问结果 + `dist/xh-dossier.zip` | `VALIDATE_OK` → `VERIFY_OK` → `BLIND_PASS` | 盲测失败 → 回 S1/S6 补事实；不能靠改答案表过关 |
+| S7 验收 | 本人复核 + 独立 Agent 盲测 + 交付 | `python -X utf8 scripts/xh.py review --confirm --kit work/kit` → `verify --strict` → `blind` | `review.json`（含 6 份 sha256）+ 盲测三问结果 + `dist/xh-dossier.zip` | `VALIDATE_OK` → `VERIFY_OK` → `BLIND_PASS` | 改过档案 → `REVIEW_STALE`（重签）；老格式回执 → `REVIEW_LEGACY`；盲测失败 → 回 S1/S6 补事实，不能靠改答案表过关 |
+
+### S8 第三层：持续回流（清理完还能一直用）
+
+| 你要做什么 | 入口 | 产物 | 成功信号 | 失败往哪跳 |
+|---|---|---|---|---|
+| 开工前查回流环境就绪度 | `python -X utf8 scripts/xh.py env-check` | 终端清单（每项 `[OK]`/`[GAP]` + 证据 + 下一步 + 归属） | `ENVCHECK_OK` | `ENVCHECK_GAP n=N` → 按清单补齐；标「必须本人点一下」的项 Agent 不能代做 |
+| 项目结束把教训变成下次门禁 | `python -X utf8 scripts/xh.py retro --topic <主题>` | `docs/gates/<日期>-<主题>.md`（候选骨架）+ `docs/gates/INDEX.md` | `RETRO_OK`；`doctor` 报 `GATES_PENDING n=N` | 正文判断段是 `<!-- 芯火本人填写 -->` 空位，机器不代写 |
 
 ## 3. 目录地图
 
@@ -50,7 +57,7 @@ repo/
 ├── AGENTS.md                 ← 给“接手 AI”的合作站位与硬边界（只读）
 ├── README.md                 ← 人看的安装、四步流水线、导出说明
 ├── scripts/
-│   ├── xh.py                 ← 唯一推荐入口（doctor/init/build/ingest/match/validate/backfill/verify/blind/...）
+│   ├── xh.py                 ← 唯一推荐入口（doctor/init/build/ingest/match/validate/backfill/verify/blind/env-check/retro/...）
 │   ├── 00_doctor.py          ← 环境体检
 │   ├── 01_clean_and_index.py ← S3：清洗 + SQLite 索引
 │   ├── 02_four_way_match.py  ← S4：多路匹配，只出报告，不回写
