@@ -12,6 +12,10 @@ Two artifacts are written to the package dir:
 - `.expected.json`: scorer-only reference extracted from the kit (mainline /
   principle / rule facts), not shown to the blind tester.
 
+The answerer works from a clean copy that holds only the six archives plus the
+question sheet (`build_answerer_copy`). The filled sheet starts with a
+`作答方：` declaration; when it is missing, the report records `未声明`.
+
 PASS requires all three questions to be answerable from the kit; each question
 returns its own PASS/FAIL and the evidence line the answer should cite.
 """
@@ -50,6 +54,17 @@ QUESTIONS = [
 
 CODE_RE = re.compile(r"\d[A-Z]")
 _BULLET_PREFIXES = ("- **候选", "- **A级·访谈")
+ANSWERER_SHEET = "盲测三问.md"
+_ANSWERER_RE = re.compile(r"作答方\s*[:：]\s*(.+)")
+
+
+def extract_answerer(sheet: str) -> str:
+    """Read the `作答方：` declaration; default to `未声明` when absent/blank."""
+    match = _ANSWERER_RE.search(sheet or "")
+    if not match:
+        return "未声明"
+    name = match.group(1).strip().strip("（）() 　")
+    return name or "未声明"
 
 # Slot labels and rubric words must not count as matching anchors: a blind
 # answer that only echoes "硬规则 / 当前主线 / 判断准则" proves nothing.
@@ -134,6 +149,8 @@ def build_blind_package(kit: pathlib.Path, out_dir: pathlib.Path) -> dict[str, o
         "> 你只能读本包内的六份档案；**禁止**查阅原始聊天记录、访谈答案、数据库或其他上下文。",
         "> 答不出就写“档案里没有”，不要用常识补全；每条回答后面写档案出处（文件名 + 行/条目）。",
         "",
+        "- 作答方：（独立会话 / 子 Agent 标识；填在本表开头，未填写按“未声明”记录）",
+        "",
     ]
     for qid, slot, question in QUESTIONS:
         q_lines += [
@@ -153,6 +170,27 @@ def build_blind_package(kit: pathlib.Path, out_dir: pathlib.Path) -> dict[str, o
     (out_dir / "盲测三问.md").write_text("\n".join(q_lines) + "\n", encoding="utf-8")
 
     return {"copied": copied, "expected": expected, "out": str(out_dir)}
+
+
+def build_answerer_copy(package_dir: pathlib.Path, clean_dir: pathlib.Path) -> dict[str, object]:
+    """Stage the answerer-facing clean copy: only the six archives + question sheet.
+
+    The scorer-only `.expected.json`, raw exports, interview answers, SQLite DB,
+    L2 candidates and any filled answer sheet must never travel into the clean
+    directory; the answerer reads nothing but the files copied here.
+    """
+    clean_dir.mkdir(parents=True, exist_ok=True)
+    copied: list[str] = []
+    for canonical in KIT_FILE_ALIASES:
+        src = package_dir / canonical
+        if src.is_file():
+            shutil.copyfile(src, clean_dir / canonical)
+            copied.append(canonical)
+    sheet_src = package_dir / ANSWERER_SHEET
+    if sheet_src.is_file():
+        shutil.copyfile(sheet_src, clean_dir / ANSWERER_SHEET)
+        copied.append(ANSWERER_SHEET)
+    return {"copied": copied, "out": str(clean_dir)}
 
 
 def _answer_block(sheet: str, qid: str) -> str:
@@ -249,6 +287,7 @@ def score_answers(expected: dict[str, object], sheet: str,
     """Score a filled answer sheet against the scorer-only expected reference."""
     results: dict[str, object] = {}
     overall = True
+    answerer = extract_answerer(sheet)
     for qid, slot, _question in QUESTIONS:
         exp = expected[slot]  # type: ignore[index]
         answer = _answer_block(sheet, qid)
@@ -270,7 +309,7 @@ def score_answers(expected: dict[str, object], sheet: str,
             "negation_reversal": verdict["negation_reversal"],
             "out_of_kit": verdict["out_of_kit"],
         }
-    return {"overall_passed": overall, "questions": results}
+    return {"overall_passed": overall, "answerer": answerer, "questions": results}
 
 
 def main() -> int:
@@ -315,6 +354,7 @@ def main() -> int:
             if src.is_file():
                 corpus_parts.append(src.read_text(encoding="utf-8", errors="replace"))
         result = score_answers(expected, sheet, corpus="\n".join(corpus_parts))
+        print(f"作答方：{result.get('answerer', '未声明')}")
         for qid, res in result["questions"].items():
             verdict = "PASS" if res["passed"] else "FAIL"
             print(f"[{verdict}] {qid} {res['slot']}: {res['reason']} (kit_facts={res['kit_facts']})")
