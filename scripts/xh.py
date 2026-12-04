@@ -146,6 +146,21 @@ def _run_capture(args: list[str]) -> tuple[int, str]:
     return proc.returncode, (proc.stdout or "")
 
 
+_ORIGINAL_RUN = _run
+
+
+def _run_or_capture(args: list[str]) -> tuple[int, str]:
+    """Run a step and also return its stdout, without breaking `_run` monkeypatching.
+
+    Real builds use the teeing path so the stage-conversion summary can read
+    `INDEX_OK` / `FOUR_WAY_OK` counters. When `_run` has been replaced (tests),
+    the replacement is the single source of truth and no output is captured.
+    """
+    if _run is not _ORIGINAL_RUN:
+        return _run(args), ""
+    return _run_capture(args)
+
+
 def _format_reason_map(reasons: dict[str, int]) -> str:
     if not reasons:
         return "无"
@@ -524,18 +539,29 @@ def build(args: argparse.Namespace) -> int:
     ledger = pathlib.Path(args.ledger).expanduser() if getattr(args, "ledger", None) else None
     run_id = audit.new_run_id() if ledger else ""
 
+    last_out = {"text": ""}
+
     def _recorded(cmd: list[str], *, name: str | None = None,
                   input_count: int | None = None, output_fn=None, note: str = "",
                   same_unit: bool = True) -> int:
-        """Run one step, and (when --ledger is set) append its row to the ledger."""
+        """Run one step, keep its stdout in `last_out`, and append its ledger row."""
         step_name = name or pathlib.Path(cmd[3]).stem
-        if ledger is None:
-            return _run(cmd)
-        rc, _row = audit.run_and_record(
-            cmd, ledger=ledger, run_id=run_id, step=step_name,
-            input_count=input_count, output_count_fn=output_fn, note=note,
-            same_unit=same_unit,
-        )
+        rc, out = _run_or_capture(cmd)
+        last_out["text"] = out
+        if ledger is not None:
+            output_count = None
+            if output_fn is not None:
+                try:
+                    output_count = output_fn()
+                except Exception:  # a broken counter must not hide the step result
+                    output_count = None
+                    note = (note + " counter_failed").strip()
+            new_count = None
+            if same_unit and input_count is not None and output_count is not None:
+                new_count = output_count - input_count
+            audit.append_step(ledger, run_id=run_id, step=step_name,
+                              input_count=input_count, output_count=output_count,
+                              new_count=new_count, exit_code=rc, note=note)
         return rc
 
     if interview is None and not getattr(args, "no_interview", False):
@@ -562,6 +588,8 @@ def build(args: argparse.Namespace) -> int:
     if keywords:
         match_cmd += ["--keywords", *keywords]
     l2_out = ""
+    ingest_out = ""
+    match_out = ""
     steps = [
         [sys.executable, "-X", "utf8", str(_script("01_clean_and_index.py")),
          "--raw", str(raw), "--db", str(db), "--query", args.query],
@@ -574,6 +602,7 @@ def build(args: argparse.Namespace) -> int:
             rc = _recorded(step, input_count=audit.count_files(raw),
                            output_fn=lambda: audit.count_rows(db),
                            note="raw files -> db rows")
+            ingest_out = last_out["text"]
         elif name == "04_bootstrap_kit":
             rc = _recorded(step, input_count=audit.count_rows(db),
                            output_fn=lambda: audit.count_md(kit),
@@ -583,11 +612,12 @@ def build(args: argparse.Namespace) -> int:
             rc = _recorded(step, input_count=audit.count_rows(db),
                            output_fn=lambda: audit.count_rows(db),
                            note="db unchanged; candidates are not materialized here")
+            match_out = last_out["text"]
         if rc != 0:
             return rc
     backfill_script = _script("05_deep_backfill.py")
     if backfill_script.is_file():
-        rc, l2_out = _run_capture([
+        rc, l2_out = _run_or_capture([
             sys.executable, "-X", "utf8", str(backfill_script),
             "--profiles", str(kit), "--first-pass", str(report),
             "--db", str(db), "--out", str(l2), "--broad",
@@ -621,7 +651,7 @@ def build(args: argparse.Namespace) -> int:
                 graph_out = step_out
             if rc != 0:
                 return rc
-    rc, validate_out = _run_capture(
+    rc, validate_out = _run_or_capture(
         [sys.executable, "-X", "utf8", str(_script("03_validate_kit.py")),
          "--target", str(kit), "--strict", "--raw-root", str(raw)]
         + (["--enforce-score"] if getattr(args, "enforce_score", False) else [])

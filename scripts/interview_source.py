@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 # markdown. Order matters: a label is matched by prefix containment.
 SLOT_LABELS: dict[str, tuple[str, ...]] = {
     "name": ("称呼",),
-    "identity": ("身份", "阶段", "现实约束", "硬约束"),
+    "identity": ("身份", "阶段", "身份阶段", "当前阶段", "现实约束", "硬约束"),
     "mainline": ("当前项目", "当前主线", "长期主线", "当前任务", "核心任务", "主线", "核心项目"),
     "time_boundary": ("时间", "时段"),
     "platform": ("平台",),

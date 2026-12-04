@@ -406,6 +406,13 @@ def score_kit(
     checked: list[tuple[str, str]] = [b for bullets in slot_bullets.values() for b in bullets]
     raw_root = resolve_raw_root(target_dir, raw_root)
     raw_text = load_raw_text(raw_root)
+    # Issue #129 x T5: a `--raw-root` that covers none of the kit's chat digest
+    # (0/N digest lines found) is not a replay source for this kit — e.g. the
+    # operator pointed at a different export. In that case the raw channel is
+    # unverifiable, so it must not hard-fail every chat-sourced bullet. A raw
+    # export that covers any digest line still enforces the check, so a fake
+    # quote injected next to real ones is still caught.
+    raw_covers_digest = bool(raw_text) and _raw_covers_chat_digest(target_dir, raw_text)
     unresolved: list[str] = []
     raw_zero_hits: list[str] = []
     for file_name, line in checked:
@@ -422,7 +429,7 @@ def score_kit(
         #   when `--raw-root` (or adjacent `raw/`) is present, catching fabricated quotes.
         if _is_interview_bullet(line):
             continue
-        if _is_raw_chat_bullet(line) and raw_text:
+        if _is_raw_chat_bullet(line) and raw_covers_digest:
             quote = _quote_from_marker(line)
             if quote and not quote_in_raw(quote, raw_text):
                 raw_zero_hits.append(f"{file_name}: RAW_ZERO_HIT")
@@ -696,6 +703,28 @@ def load_raw_text(raw_root: pathlib.Path | None) -> str:
                 except json.JSONDecodeError:
                     pass
     return _normalize_quote("\n".join(chunks))
+
+
+def _raw_covers_chat_digest(target_dir: pathlib.Path, raw_text: str) -> bool:
+    """True when at least one line of `_evidence/chat-lines.md` is found in raw_text.
+
+    A digest whose quoted lines are entirely absent from the given raw export means
+    the two do not belong to the same session, so raw cannot judge these bullets.
+    """
+    digest = pathlib.Path(target_dir) / "_evidence" / "chat-lines.md"
+    if not digest.is_file():
+        return False
+    try:
+        lines = digest.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        if "|" not in line:
+            continue
+        quote = _normalize_quote(line.rsplit("|", 1)[-1])
+        if quote and quote in raw_text:
+            return True
+    return False
 
 
 _SANITIZE_MASK_RE = re.compile(r"(?:\(本地路径\)|\(手机号\)|\(证件号\)|\(密钥已隐藏\)|\(待确认\)|未定)")
