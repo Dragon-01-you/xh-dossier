@@ -73,6 +73,22 @@ MAINLINE_CUES = (
     "项目", "系统", "知识库", "剪辑", "Agent", "3D", "PPT", "播客",
     "网站", "小程序", "工作流", "产品", "课程", "报告", "手册", "视频",
 )
+# Batch-2 trust: a "current mainline" must be a first-person ongoing action.
+# Static descriptions of what exists somewhere ("Notion 里有个产品库",
+# "本地 D:\notes 只是行业资料") are background / knowledge material, not a
+# mainline candidate, even when they mention a project-ish keyword.
+MAINLINE_ACTION_RE = re.compile(
+    r"(我正在|我在做|我在学|我在推进|我在搞|我目前在|我现在在|我现在主要|"
+    r"正在推进|正在做|推进中|进行中|卡在|我计划|我打算|打算做|准备|"
+    r"目标是|我要做|我想做|我要把|我想把|我要搭|我想搭)"
+)
+
+
+def _is_mainline_action(text: str) -> bool:
+    """True when the sentence names a first-person ongoing action. Pure
+    existential / descriptive statements return False and stay out of the
+    current-mainline zone."""
+    return bool(MAINLINE_ACTION_RE.search(text))
 RULE_CUES = (
     "必须", "禁止", "不要", "不能", "不许", "记住", "铁律", "红线",
     "规则", "底线", "绝不",
@@ -349,6 +365,11 @@ def candidate_sentence(text: str, kind: str) -> str:
             s = score(part, IDENTITY_CUES)
         elif kind == "mainline":
             if not (SELF_RE.search(part) or "我的" in part):
+                continue
+            # Batch-2 trust: a current mainline carries a first-person action
+            # feature. Pure "X 里有 Y / 只是行业资料" descriptions downgrade to
+            # background/knowledge and must not enter the mainline candidate.
+            if not _is_mainline_action(part):
                 continue
             if part.endswith(("在", "和", "与", "然后", "因为", "所以", "我是在")):
                 continue

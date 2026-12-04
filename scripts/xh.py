@@ -11,6 +11,8 @@ Design goals:
 from __future__ import annotations
 
 import argparse
+import getpass
+import hashlib
 import importlib
 import json
 import pathlib
@@ -26,6 +28,7 @@ from archive_io import diagnose_missing, encoding_error_message
 
 audit = importlib.import_module("12_pipeline_audit")
 envmod = importlib.import_module("00_env_check")
+INTERVIEW = importlib.import_module("interview_source")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORK = ROOT / "work"
@@ -62,28 +65,104 @@ KIT_FILES = [
 REVIEW_STATUS_REL = pathlib.Path("_evidence") / "review.json"
 REVIEW_PENDING = "pending_review"
 REVIEW_CONFIRMED = "reviewed"
+# Batch-2 trust: a sign-off records the six archive sha256 hashes so verify can
+# prove the kit has not drifted since signing. No HMAC / asymmetric key is
+# stored locally under ~/.xh-dossier/. The `signature` field below is a reserved
+# empty slot: if a real keyed scheme is added later, fill it there and check it
+# in verify; do not invent a secret now.
+REVIEW_SCHEMA = "review.v2"
+REVIEW_SIGNATURE_RESERVED = None
+
+# A raw-only thin draft (built with --allow-thin) is explicitly NOT deliverable.
+# The banner goes into every kit file and the build summary; the sidecar lets
+# verify / package detect the state without parsing prose.
+THIN_SIDECAR_REL = pathlib.Path("_evidence") / "thin_draft.json"
+THIN_MARKER_TEXT = "非成品，不可交付"
+THIN_BANNER = (
+    "> ⚠️ 非成品，不可交付：本稿为 --allow-thin 薄稿，缺访谈 A 级基准，"
+    "禁止交付、打包或签字复核；补完访谈并重新 build 后才可走下游流程。"
+)
 
 
 def _review_status_path(kit: pathlib.Path) -> pathlib.Path:
     return kit / REVIEW_STATUS_REL
 
 
-def _read_review_status(kit: pathlib.Path) -> str:
+def _load_review_sidecar(kit: pathlib.Path) -> dict[str, object] | None:
+    """Parse the sidecar; return None when missing, corrupt, or not a JSON object."""
     path = _review_status_path(kit)
     if not path.is_file():
-        return REVIEW_PENDING
+        return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _read_review_status(kit: pathlib.Path) -> str:
+    data = _load_review_sidecar(kit)
+    if data is None:
         return REVIEW_PENDING
     status = str(data.get("status", REVIEW_PENDING)).strip()
     return status if status in (REVIEW_PENDING, REVIEW_CONFIRMED) else REVIEW_PENDING
 
 
+def _sha256_file(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _kit_file_hashes(kit: pathlib.Path) -> tuple[dict[str, str], list[str]]:
+    """Map canonical archive name -> sha256; list canonical names that are absent."""
+    files: dict[str, str] = {}
+    missing: list[str] = []
+    for name in KIT_FILES:
+        actual = _kit_actual_name(kit, name)
+        if actual is None:
+            missing.append(name)
+        else:
+            files[name] = _sha256_file(actual)
+    return files, missing
+
+
+def _hash_digest(files: dict[str, str]) -> str:
+    """One digest over sorted `name:hash` lines, for a single-glance comparison."""
+    payload = "\n".join(f"{name}:{files[name]}" for name in sorted(files))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _write_review_status(kit: pathlib.Path, status: str, note: str = "") -> pathlib.Path:
+    """Write a minimal sidecar. Only the fresh-build pending state uses this;
+    a human confirm goes through `_write_signed_review` with file hashes."""
     path = _review_status_path(kit)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"status": status, "at": _now(), "note": note}
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def _write_signed_review(kit: pathlib.Path, signer: str, note: str) -> pathlib.Path:
+    """Persist the hash-based sign-off: who signed, when, which kit, and the six
+    file hashes plus one digest over them. No secret key is involved."""
+    files, _missing = _kit_file_hashes(kit)
+    path = _review_status_path(kit)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, object] = {
+        "schema": REVIEW_SCHEMA,
+        "status": REVIEW_CONFIRMED,
+        "signer": signer,
+        "at": _now(),
+        "kit": str(kit.resolve()),
+        "files": files,
+        "hashes_digest": _hash_digest(files),
+        "note": note or "",
+        # Reserved for a future keyed signature; intentionally null.
+        "signature": REVIEW_SIGNATURE_RESERVED,
+    }
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
@@ -97,6 +176,42 @@ def review_block_reason(kit: pathlib.Path) -> str | None:
         "下游检索与 S7 三问盲测必须等复核回执落盘后再跑；"
         f"复核命令：py -3.12 -X utf8 scripts/xh.py review --confirm --kit {kit}"
     )
+
+
+def _kit_is_thin(kit: pathlib.Path) -> bool:
+    """True when the kit is a raw-only thin draft (sidecar or banner present)."""
+    sidecar = kit / THIN_SIDECAR_REL
+    if sidecar.is_file():
+        try:
+            if bool(json.loads(sidecar.read_text(encoding="utf-8")).get("thin_draft")):
+                return True
+        except (OSError, json.JSONDecodeError):
+            pass
+    for md in kit.rglob("*.md"):
+        try:
+            if THIN_MARKER_TEXT in md.read_text(encoding="utf-8", errors="replace"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _mark_thin_draft(kit: pathlib.Path) -> None:
+    """Stamp every kit file + the sidecar so downstream verify/package see it."""
+    kit.mkdir(parents=True, exist_ok=True)
+    for canonical in KIT_FILES:
+        target = _kit_actual_name(kit, canonical)
+        if target is None:
+            continue
+        body = target.read_text(encoding="utf-8", errors="replace")
+        if THIN_MARKER_TEXT in body:
+            continue
+        target.write_text(THIN_BANNER + "\n\n" + body, encoding="utf-8")
+    sidecar = kit / THIN_SIDECAR_REL
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text(json.dumps(
+        {"thin_draft": True, "reason": "--allow-thin: no interview A-level facts", "at": _now()},
+        ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _now() -> str:
@@ -981,6 +1096,31 @@ def build(args: argparse.Namespace) -> int:
                 print(f"INTERVIEW_EMPTY_OR_NO_MD {expected}")
             else:
                 print("INTERVIEW_NONE: 未传 --interview，且旁边没有可读的 interview/ 目录")
+
+    # Gate 1: unknown labels are named and rejected, never dropped silently.
+    bundle = INTERVIEW.load_interview(interview) if interview is not None else INTERVIEW.InterviewBundle()
+    if bundle.unknown_labels:
+        print(f"INTERVIEW_UNKNOWN_LABEL count={len(bundle.unknown_labels)}")
+        for line in INTERVIEW.unknown_label_report(bundle):
+            print("  " + line)
+        print("INTERVIEW_UNKNOWN_LABEL: 用词表里的标签，或去 labels.json 登记新标签")
+        return 1
+
+    # Gate 2: build defaults to requiring an interview baseline. A raw-only
+    # draft is only allowed behind the explicit --allow-thin switch, and it
+    # comes stamped as a non-deliverable thin draft.
+    allow_thin = bool(getattr(args, "allow_thin", False))
+    thin = bundle.is_empty()
+    enforce_score = (
+        not getattr(args, "no_enforce_score", False)
+        and getattr(args, "enforce_score", True)
+    )
+    if thin and not allow_thin:
+        print(
+            "INTERVIEW_MISSING: 访谈事实 0 条；build 默认要求访谈 A 级基准。"
+            "只有显式 --allow-thin 才允许出只有 raw 的薄稿（薄稿标记非成品、不可交付）。"
+        )
+        return 1
     bootstrap_cmd = [sys.executable, "-X", "utf8", str(_script("04_bootstrap_kit.py")),
                       "--db", str(db), "--out", str(kit)]
     if interview is not None:
@@ -1030,8 +1170,15 @@ def build(args: argparse.Namespace) -> int:
     apply_script = _script("08_l2_apply.py")
     if args.apply_unsigned and apply_script.is_file() and (l2 / "l2_profile_patches").is_dir():
         kit_next = pathlib.Path(args.kit_next).expanduser() if args.kit_next else kit.parent / "kit_next"
-        rc = _recorded([sys.executable, "-X", "utf8", str(apply_script),
-                        "--kit", str(kit), "--l2", str(l2), "--out", str(kit_next)],
+        apply_cmd = [sys.executable, "-X", "utf8", str(apply_script),
+                     "--kit", str(kit), "--l2", str(l2), "--out", str(kit_next)]
+        # Thin drafts are explicitly raw-only rough copies: they are never
+        # production-ready, so the enforced scorecard gate does not block
+        # producing them; the thin banner + sidecar are the non-deliverable gate,
+        # and verify/package refuse the draft downstream.
+        if enforce_score and not thin:
+            apply_cmd.append("--enforce-score")
+        rc = _recorded(apply_cmd,
                        name="08_l2_apply", input_count=audit.count_candidates(l2),
                        output_fn=lambda: audit.count_md(kit_next),
                        note="candidates -> kit_next files (different units, new_count is null)",
@@ -1057,11 +1204,15 @@ def build(args: argparse.Namespace) -> int:
     rc, validate_out = _run_or_capture(
         [sys.executable, "-X", "utf8", str(_script("03_validate_kit.py")),
          "--target", str(kit), "--strict", "--raw-root", str(raw)]
-        + (["--enforce-score"] if getattr(args, "enforce_score", False) else [])
+        + (["--enforce-score"] if enforce_score and not thin else [])
     )
     # Issue #90: a fresh draft is always pending personal review; confirmation
     # is a separate human action (`review --confirm`), never an Agent step.
     _write_review_status(kit, REVIEW_PENDING, note="fresh build; pending personal review")
+
+    if thin:
+        _mark_thin_draft(kit)
+        _mark_thin_draft(kit_base)
 
     # Issue #130: render & persist human-readable stage conversion summary.
     summary_text = _render_build_summary(
@@ -1076,6 +1227,8 @@ def build(args: argparse.Namespace) -> int:
         l2_dir=l2,
         interview=interview,
     )
+    if thin:
+        summary_text = THIN_BANNER + "\n\n" + summary_text
     summary_path = kit_base.parent / "build_summary.md"
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.write_text(summary_text, encoding="utf-8")
@@ -1086,7 +1239,8 @@ def build(args: argparse.Namespace) -> int:
     payload = _receipt("build", rc == 0, raw=str(raw), db=str(db), kit=str(kit), l2=str(l2),
                         report=str(report), interview=str(interview) if interview else None,
                         summary=str(summary_path),
-                        review_status=REVIEW_PENDING)
+                        review_status=REVIEW_PENDING,
+                        thin_draft=thin, interview_facts=len(bundle.facts))
     path = _write_receipt("build", payload)
     print("BUILD_OK" if rc == 0 else "BUILD_FAIL")
     if ledger is not None:
@@ -1136,7 +1290,8 @@ def validate(args: argparse.Namespace) -> int:
     cmd = [sys.executable, "-X", "utf8", str(_script("03_validate_kit.py")), "--target", str(kit)]
     if args.strict:
         cmd.append("--strict")
-    if args.enforce_score:
+    enforce = not getattr(args, "no_enforce_score", False) and getattr(args, "enforce_score", True)
+    if enforce:
         cmd.append("--enforce-score")
     if args.no_scorecard:
         cmd.append("--no-scorecard")
@@ -1145,31 +1300,86 @@ def validate(args: argparse.Namespace) -> int:
     return _run(cmd)
 
 
+def _review_show(kit: pathlib.Path) -> int:
+    """Print the six signed hashes so a human can compare them against the files."""
+    data = _load_review_sidecar(kit)
+    if data is None or str(data.get("status", "")) != REVIEW_CONFIRMED:
+        print(f"REVIEW_STATUS: {REVIEW_PENDING} ({kit})")
+        return 1
+    files = data.get("files")
+    if not isinstance(files, dict) or not files:
+        print("REVIEW_LEGACY: 老格式回执只记了 status/at/note，没有文件哈希；"
+              "请重新 `review --confirm` 签字后再核对。")
+        return 1
+    print(f"REVIEW_SIGNED: signer={data.get('signer')} at={data.get('at')} kit={data.get('kit')}")
+    print(f"hashes_digest={data.get('hashes_digest')}")
+    for name in sorted(files):
+        print(f"  {name}  {files[name]}")
+    return 0
+
+
 def review(args: argparse.Namespace) -> int:
     """Issue #90: read or flip the personal-review status of a kit."""
     kit = pathlib.Path(args.kit).expanduser()
+    if getattr(args, "show", False):
+        return _review_show(kit)
     if args.confirm:
         if not kit.is_dir():
             print("REVIEW_FAIL: kit directory missing:", kit)
             return 2
-        path = _write_review_status(kit, REVIEW_CONFIRMED,
-                                     note=args.note or "confirmed by the user")
+        missing = [name for name in KIT_FILES if _kit_actual_name(kit, name) is None]
+        if missing:
+            print("REVIEW_FAIL: 缺档案，不能签字:", ", ".join(missing))
+            return 2
+        signer = args.signer or getpass.getuser()
+        path = _write_signed_review(kit, signer, note=args.note or "confirmed by the user")
+        sidecar = json.loads(path.read_text(encoding="utf-8"))
         payload = _receipt("review", True, kit=str(kit), review_status=REVIEW_CONFIRMED,
-                           sidecar=str(path))
+                           signer=signer, sidecar=str(path),
+                           hashes_digest=sidecar["hashes_digest"],
+                           files=list(sidecar["files"].keys()))
         _write_receipt("review", payload)
         print("REVIEW_CONFIRMED:", kit)
+        print("signer:", signer)
+        print("hashes_digest:", sidecar["hashes_digest"])
         return 0
     status = _read_review_status(kit)
     print(f"REVIEW_STATUS: {status} ({kit})")
     return 0 if status == REVIEW_CONFIRMED else 1
 
 
+def _review_integrity(kit: pathlib.Path) -> tuple[bool, str]:
+    """Recompute the six file hashes and compare against the signed sidecar.
+
+    Returns (ok, reason). Reasons: REVIEW_LEGACY (old format, re-sign),
+    REVIEW_STALE (files drifted or the sidecar was hand-edited).
+    """
+    data = _load_review_sidecar(kit)
+    files = data.get("files") if data else None
+    if not isinstance(files, dict) or not files:
+        return False, "REVIEW_LEGACY"
+    current, _ = _kit_file_hashes(kit)
+    stale: list[tuple[str, str, str]] = []
+    for name, old in files.items():
+        new = current.get(name)
+        if new is None:
+            stale.append((name, str(old), "<missing>"))
+        elif new != old:
+            stale.append((name, str(old), new))
+    digest_ok = data.get("hashes_digest") == _hash_digest(files)
+    if stale or not digest_ok:
+        return False, "REVIEW_STALE"
+    return True, ""
+
+
 def verify(args: argparse.Namespace) -> int:
     kit = pathlib.Path(args.kit).expanduser()
-    missing = [name for name in KIT_FILES if _kit_actual_name(kit, name) is None]
-    if missing:
-        print("VERIFY_FAIL")
-        print("MISSING:", ", ".join(missing))
+    # A raw-only thin draft is not deliverable; block downstream use until a
+    # real interview baseline has been built in.
+    if _kit_is_thin(kit):
+        print("VERIFY_BLOCKED_THIN")
+        print("THIN_DRAFT: 这是 --allow-thin 薄稿（非成品，不可交付）；"
+              "补完访谈 A 级基准并重新 build 后再校验。")
         return 1
     # Issue #90: structural validity is not personal sign-off. Block downstream
     # use until a human confirms the kit; the message says exactly what to run.
@@ -1178,9 +1388,39 @@ def verify(args: argparse.Namespace) -> int:
         print("VERIFY_BLOCKED_REVIEW")
         print(blocker)
         return 1
+    # Batch-2 trust: a reviewed sidecar without file hashes is the old format;
+    # it cannot prove the kit is unchanged, so it is treated as not passed.
+    data = _load_review_sidecar(kit)
+    files = data.get("files") if data else None
+    if not isinstance(files, dict) or not files:
+        print("REVIEW_LEGACY: 老格式 review.json 只记了 status/at/note，没有六份档案的哈希，"
+              "不能自证签字后未被改动；请重新 `python -X utf8 scripts/xh.py review --confirm "
+              f"--kit {kit}` 签字。")
+        return 1
+    ok, reason = _review_integrity(kit)
+    if not ok and reason == "REVIEW_STALE":
+        current, _ = _kit_file_hashes(kit)
+        print("REVIEW_STALE: 档案与签字回执不一致；下列文件在签字后被改动（旧/新哈希前 12 位）：")
+        for name, old in files.items():
+            new = current.get(name, "<missing>")
+            if new != old:
+                print(f"  - {name}: {str(old)[:12]}… → {str(new)[:12]}…")
+        digest_ok = data.get("hashes_digest") == _hash_digest(files)
+        if not digest_ok:
+            print("  - review.json 的 hashes_digest 与 files 不一致（回执可能被手改）")
+        return 1
+    # Deleted-file drift is already reported as REVIEW_STALE above; this guard
+    # stays for the case where the sidecar lists files that the alias table no
+    # longer resolves.
+    missing = [name for name in KIT_FILES if _kit_actual_name(kit, name) is None]
+    if missing:
+        print("VERIFY_FAIL")
+        print("MISSING:", ", ".join(missing))
+        return 1
+    enforce = not getattr(args, "no_enforce_score", False) and getattr(args, "enforce_score", True)
     return validate(argparse.Namespace(
         kit=str(kit), strict=bool(args.strict),
-        enforce_score=bool(getattr(args, "enforce_score", False)),
+        enforce_score=enforce,
         no_scorecard=bool(getattr(args, "no_scorecard", False))))
 
 
@@ -1222,6 +1462,9 @@ def backfill(args: argparse.Namespace) -> int:
 
 def package(args: argparse.Namespace) -> int:
     out = pathlib.Path(args.out).expanduser()
+    if _kit_is_thin(WORK / "kit"):
+        print("PACKAGE_THIN_DRAFT_REFUSED: work/kit 是 --allow-thin 薄稿（非成品，不可交付），拒绝打包。")
+        return 1
     out.parent.mkdir(parents=True, exist_ok=True)
     excluded_dirs = {".git", "work", ".pytest_cache", "__pycache__", "dist"}
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -1356,8 +1599,10 @@ def main() -> int:
     p = sub.add_parser("validate", help="validate a 6-file kit")
     p.add_argument("--kit", default=str(WORK / "kit"))
     p.add_argument("--strict", action="store_true")
-    p.add_argument("--enforce-score", action="store_true",
-                   help="fail when the issue #96 scorecard misses a threshold")
+    p.add_argument("--enforce-score", dest="enforce_score", action="store_true", default=True,
+                   help="评分卡默认强制：未达阈值即失败；调试用 --no-enforce-score 关闭")
+    p.add_argument("--no-enforce-score", dest="enforce_score", action="store_false",
+                   help="关闭评分卡强制（仅调试用，不推荐）")
     p.add_argument("--no-scorecard", action="store_true", help="skip the scorecard")
     p.add_argument("--raw-root", default=None,
                    help="raw export dir for A-level quote cross-check (default: auto-detect beside kit)")
@@ -1366,11 +1611,16 @@ def main() -> int:
     p = sub.add_parser("verify", help="check 6 files exist, review status, and validate")
     p.add_argument("--kit", default=str(WORK / "kit"))
     p.add_argument("--strict", action="store_true")
+    p.add_argument("--no-enforce-score", dest="no_enforce_score", action="store_true",
+                   help="关闭评分卡强制（仅调试用，不推荐）")
     p.set_defaults(func=verify)
 
     p = sub.add_parser("review", help="read or set the personal-review status of a kit")
     p.add_argument("--kit", default=str(WORK / "kit"))
     p.add_argument("--confirm", action="store_true", help="mark the kit as personally confirmed")
+    p.add_argument("--signer", default=None,
+                   help="签字人标识；缺省取当前系统用户名（不存密钥）")
+    p.add_argument("--show", action="store_true", help="print the six signed file hashes")
     p.add_argument("--note", default=None, help="optional confirmation note")
     p.set_defaults(func=review)
 
@@ -1395,6 +1645,9 @@ def main() -> int:
                         "访谈答案作为 A 级基准入稿，raw 回填只作补证；不传时自动探测 work/interview")
     p.add_argument("--no-interview", action="store_true",
                    help="显式关闭访谈自动探测（只做 raw 初稿）")
+    p.add_argument("--allow-thin", action="store_true", dest="allow_thin",
+                   help="允许只有 raw 的薄稿：6 份文件与 build_summary 都会打“非成品，不可交付”标记，"
+                        "下游 verify/package 会拦截；默认不开")
     p.add_argument("--skip-retrieval", action="store_true", help="skip the temporal/graph/FTS index step")
     p.add_argument("--apply-unsigned", dest="apply_unsigned", action="store_true", default=True,
                    help="apply L2 candidates as a pending zone in kit_next (default)")
@@ -1402,8 +1655,10 @@ def main() -> int:
                    help="keep the first-pass kit unchanged")
     p.add_argument("--kit-next", default=None,
                    help="output of the unsigned layer-2 pending zone (default: <kit parent>/kit_next)")
-    p.add_argument("--enforce-score", action="store_true",
-                   help="fail when the issue #96 scorecard misses a threshold (default: advisory)")
+    p.add_argument("--enforce-score", dest="enforce_score", action="store_true", default=True,
+                   help="评分卡默认强制：未达阈值即失败；调试用 --no-enforce-score 关闭")
+    p.add_argument("--no-enforce-score", dest="enforce_score", action="store_false",
+                   help="关闭评分卡强制（仅调试用，不推荐）")
     p.add_argument("--ledger", default=None,
                    help="append one JSONL row per step to this pipeline ledger (issue #145)")
     p.set_defaults(func=build)
