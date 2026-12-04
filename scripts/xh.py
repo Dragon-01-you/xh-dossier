@@ -11,6 +11,8 @@ Design goals:
 from __future__ import annotations
 
 import argparse
+import getpass
+import hashlib
 import importlib
 import json
 import pathlib
@@ -61,28 +63,94 @@ KIT_FILES = [
 REVIEW_STATUS_REL = pathlib.Path("_evidence") / "review.json"
 REVIEW_PENDING = "pending_review"
 REVIEW_CONFIRMED = "reviewed"
+# Batch-2 trust: a sign-off records the six archive sha256 hashes so verify can
+# prove the kit has not drifted since signing. No HMAC / asymmetric key is
+# stored locally under ~/.xh-dossier/. The `signature` field below is a reserved
+# empty slot: if a real keyed scheme is added later, fill it there and check it
+# in verify; do not invent a secret now.
+REVIEW_SCHEMA = "review.v2"
+REVIEW_SIGNATURE_RESERVED = None
 
 
 def _review_status_path(kit: pathlib.Path) -> pathlib.Path:
     return kit / REVIEW_STATUS_REL
 
 
-def _read_review_status(kit: pathlib.Path) -> str:
+def _load_review_sidecar(kit: pathlib.Path) -> dict[str, object] | None:
+    """Parse the sidecar; return None when missing, corrupt, or not a JSON object."""
     path = _review_status_path(kit)
     if not path.is_file():
-        return REVIEW_PENDING
+        return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _read_review_status(kit: pathlib.Path) -> str:
+    data = _load_review_sidecar(kit)
+    if data is None:
         return REVIEW_PENDING
     status = str(data.get("status", REVIEW_PENDING)).strip()
     return status if status in (REVIEW_PENDING, REVIEW_CONFIRMED) else REVIEW_PENDING
 
 
+def _sha256_file(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _kit_file_hashes(kit: pathlib.Path) -> tuple[dict[str, str], list[str]]:
+    """Map canonical archive name -> sha256; list canonical names that are absent."""
+    files: dict[str, str] = {}
+    missing: list[str] = []
+    for name in KIT_FILES:
+        actual = _kit_actual_name(kit, name)
+        if actual is None:
+            missing.append(name)
+        else:
+            files[name] = _sha256_file(actual)
+    return files, missing
+
+
+def _hash_digest(files: dict[str, str]) -> str:
+    """One digest over sorted `name:hash` lines, for a single-glance comparison."""
+    payload = "\n".join(f"{name}:{files[name]}" for name in sorted(files))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _write_review_status(kit: pathlib.Path, status: str, note: str = "") -> pathlib.Path:
+    """Write a minimal sidecar. Only the fresh-build pending state uses this;
+    a human confirm goes through `_write_signed_review` with file hashes."""
     path = _review_status_path(kit)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"status": status, "at": _now(), "note": note}
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def _write_signed_review(kit: pathlib.Path, signer: str, note: str) -> pathlib.Path:
+    """Persist the hash-based sign-off: who signed, when, which kit, and the six
+    file hashes plus one digest over them. No secret key is involved."""
+    files, _missing = _kit_file_hashes(kit)
+    path = _review_status_path(kit)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, object] = {
+        "schema": REVIEW_SCHEMA,
+        "status": REVIEW_CONFIRMED,
+        "signer": signer,
+        "at": _now(),
+        "kit": str(kit.resolve()),
+        "files": files,
+        "hashes_digest": _hash_digest(files),
+        "note": note or "",
+        # Reserved for a future keyed signature; intentionally null.
+        "signature": REVIEW_SIGNATURE_RESERVED,
+    }
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
@@ -742,38 +810,112 @@ def validate(args: argparse.Namespace) -> int:
     return _run(cmd)
 
 
+def _review_show(kit: pathlib.Path) -> int:
+    """Print the six signed hashes so a human can compare them against the files."""
+    data = _load_review_sidecar(kit)
+    if data is None or str(data.get("status", "")) != REVIEW_CONFIRMED:
+        print(f"REVIEW_STATUS: {REVIEW_PENDING} ({kit})")
+        return 1
+    files = data.get("files")
+    if not isinstance(files, dict) or not files:
+        print("REVIEW_LEGACY: 老格式回执只记了 status/at/note，没有文件哈希；"
+              "请重新 `review --confirm` 签字后再核对。")
+        return 1
+    print(f"REVIEW_SIGNED: signer={data.get('signer')} at={data.get('at')} kit={data.get('kit')}")
+    print(f"hashes_digest={data.get('hashes_digest')}")
+    for name in sorted(files):
+        print(f"  {name}  {files[name]}")
+    return 0
+
+
 def review(args: argparse.Namespace) -> int:
     """Issue #90: read or flip the personal-review status of a kit."""
     kit = pathlib.Path(args.kit).expanduser()
+    if getattr(args, "show", False):
+        return _review_show(kit)
     if args.confirm:
         if not kit.is_dir():
             print("REVIEW_FAIL: kit directory missing:", kit)
             return 2
-        path = _write_review_status(kit, REVIEW_CONFIRMED,
-                                     note=args.note or "confirmed by the user")
+        missing = [name for name in KIT_FILES if _kit_actual_name(kit, name) is None]
+        if missing:
+            print("REVIEW_FAIL: 缺档案，不能签字:", ", ".join(missing))
+            return 2
+        signer = args.signer or getpass.getuser()
+        path = _write_signed_review(kit, signer, note=args.note or "confirmed by the user")
+        sidecar = json.loads(path.read_text(encoding="utf-8"))
         payload = _receipt("review", True, kit=str(kit), review_status=REVIEW_CONFIRMED,
-                           sidecar=str(path))
+                           signer=signer, sidecar=str(path),
+                           hashes_digest=sidecar["hashes_digest"],
+                           files=list(sidecar["files"].keys()))
         _write_receipt("review", payload)
         print("REVIEW_CONFIRMED:", kit)
+        print("signer:", signer)
+        print("hashes_digest:", sidecar["hashes_digest"])
         return 0
     status = _read_review_status(kit)
     print(f"REVIEW_STATUS: {status} ({kit})")
     return 0 if status == REVIEW_CONFIRMED else 1
 
 
+def _review_integrity(kit: pathlib.Path) -> tuple[bool, str]:
+    """Recompute the six file hashes and compare against the signed sidecar.
+
+    Returns (ok, reason). Reasons: REVIEW_LEGACY (old format, re-sign),
+    REVIEW_STALE (files drifted or the sidecar was hand-edited).
+    """
+    data = _load_review_sidecar(kit)
+    files = data.get("files") if data else None
+    if not isinstance(files, dict) or not files:
+        return False, "REVIEW_LEGACY"
+    current, _ = _kit_file_hashes(kit)
+    stale: list[tuple[str, str, str]] = []
+    for name, old in files.items():
+        new = current.get(name)
+        if new is None:
+            stale.append((name, str(old), "<missing>"))
+        elif new != old:
+            stale.append((name, str(old), new))
+    digest_ok = data.get("hashes_digest") == _hash_digest(files)
+    if stale or not digest_ok:
+        return False, "REVIEW_STALE"
+    return True, ""
+
+
 def verify(args: argparse.Namespace) -> int:
     kit = pathlib.Path(args.kit).expanduser()
-    missing = [name for name in KIT_FILES if _kit_actual_name(kit, name) is None]
-    if missing:
-        print("VERIFY_FAIL")
-        print("MISSING:", ", ".join(missing))
-        return 1
     # Issue #90: structural validity is not personal sign-off. Block downstream
     # use until a human confirms the kit; the message says exactly what to run.
     blocker = review_block_reason(kit)
     if blocker:
         print("VERIFY_BLOCKED_REVIEW")
         print(blocker)
+        return 1
+    # Batch-2 trust: a reviewed sidecar without file hashes is the old format;
+    # it cannot prove the kit is unchanged, so it is treated as not passed.
+    data = _load_review_sidecar(kit)
+    files = data.get("files") if data else None
+    if not isinstance(files, dict) or not files:
+        print("REVIEW_LEGACY: 老格式 review.json 只记了 status/at/note，没有六份档案的哈希，"
+              "不能自证签字后未被改动；请重新 `python -X utf8 scripts/xh.py review --confirm "
+              f"--kit {kit}` 签字。")
+        return 1
+    ok, reason = _review_integrity(kit)
+    if not ok and reason == "REVIEW_STALE":
+        current, _ = _kit_file_hashes(kit)
+        print("REVIEW_STALE: 档案与签字回执不一致；下列文件在签字后被改动（旧/新哈希前 12 位）：")
+        for name, old in files.items():
+            new = current.get(name, "<missing>")
+            if new != old:
+                print(f"  - {name}: {str(old)[:12]}… → {str(new)[:12]}…")
+        digest_ok = data.get("hashes_digest") == _hash_digest(files)
+        if not digest_ok:
+            print("  - review.json 的 hashes_digest 与 files 不一致（回执可能被手改）")
+        return 1
+    missing = [name for name in KIT_FILES if _kit_actual_name(kit, name) is None]
+    if missing:
+        print("VERIFY_FAIL")
+        print("MISSING:", ", ".join(missing))
         return 1
     return validate(argparse.Namespace(
         kit=str(kit), strict=bool(args.strict),
@@ -955,6 +1097,9 @@ def main() -> int:
     p = sub.add_parser("review", help="read or set the personal-review status of a kit")
     p.add_argument("--kit", default=str(WORK / "kit"))
     p.add_argument("--confirm", action="store_true", help="mark the kit as personally confirmed")
+    p.add_argument("--signer", default=None,
+                   help="签字人标识；缺省取当前系统用户名（不存密钥）")
+    p.add_argument("--show", action="store_true", help="print the six signed file hashes")
     p.add_argument("--note", default=None, help="optional confirmation note")
     p.set_defaults(func=review)
 
