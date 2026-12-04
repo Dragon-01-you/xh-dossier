@@ -34,6 +34,8 @@
 | **08 跨端同步 / 网页端 AI 设定** | Stage 4 | `AGENTS.md` + [prompts/01_web_ai_interviewer.md](prompts/01_web_ai_interviewer.md) | `AGENTS.md` 贴进网页端系统设定、5 份档案挂载；本地 Agent 整仓加载，跨端共用同一套记忆 |
 
 > 全流程一条命令可跑通：`python -X utf8 scripts/xh.py build --raw work/raw --db work/unified_index.db --kit work/kit --l2 work/layer2 --report work/backfill_candidates.md --interview work/interview`。
+>
+> `build` 默认要求访谈 A 级基准：0 条访谈事实会以 `INTERVIEW_MISSING` 非零退出；只有显式 `--allow-thin` 才出只有 raw 的薄稿（六份文件与摘要打“非成品，不可交付”标记，下游 `verify` / `package` 拦截）。词表未登记的标签会报 `INTERVIEW_UNKNOWN_LABEL` 并逐行点名出处；评分卡默认强制，`--no-enforce-score` 仅调试用。
 
 ---
 
@@ -136,7 +138,7 @@ python -X utf8 scripts/99_smoke.py        # 输出 SMOKE_OK 即流水线可用�
 
 ### 3.0.1 `init` 之后 `work/kit` 是空白模板，`--strict` 报错属正常
 
-`init` 只会把 6 份空白模板复制到 `work/kit/`，里面的 `<...>` 占位符还没填。这时直接跑 `validate --strict` 会报占位符，**这不是安装失败**。下一步：把聊天记录放进 `work/raw/` 后跑 `build`，或先完成 6 个阶段访谈，再做严格校验。
+`init` 只会把 6 份空白模板复制到 `work/kit/`，里面的 `<...>` 占位符还没填。这时直接跑 `validate --strict` 会报占位符，**这不是安装失败**。下一步：先完成 6 个阶段访谈（`work/interview/`），再把聊天记录放进 `work/raw/` 跑 `build`；`build` 默认要求访谈基准，缺访谈会被 `INTERVIEW_MISSING` 拦下，只有显式 `--allow-thin` 才出不可交付的薄稿。
 
 `99_smoke.py` 会在系统临时目录跑通 `01 → 02 → 03` 最小样例，不污染仓库 `work/`，输出 `SMOKE_OK` 即表示清洗、匹配、校验三段流水线都可用。
 

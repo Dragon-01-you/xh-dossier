@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "note": "访谈标签唯一词表源。scripts/interview_source.py 启动时读取本文件；文件缺失或损坏时回退内置常量（老安装不能炸）。新增可被解析的标签必须先登记到这里，再写进 SKILL.md 落盘模板。",
+  "slots": {
+    "name": {
+      "heading": "称呼",
+      "aliases": ["称呼"]
+    },
+    "identity": {
+      "heading": "身份/阶段",
+      "aliases": ["身份", "阶段", "身份阶段", "当前阶段", "现实约束", "硬约束"]
+    },
+    "mainline": {
+      "heading": "当前主线",
+      "aliases": ["当前项目", "当前主线", "长期主线", "当前任务", "核心任务", "主线", "核心项目"]
+    },
+    "time_boundary": {
+      "heading": "时间边界",
+      "aliases": ["时间", "时段"]
+    },
+    "platform": {
+      "heading": "常用平台",
+      "aliases": ["平台"]
+    },
+    "knowledge_base": {
+      "heading": "知识库",
+      "aliases": ["知识库"]
+    },
+    "principle": {
+      "heading": "判断准则",
+      "aliases": ["判断准则", "准则", "优先顺序", "验收标准", "刹车规矩"]
+    },
+    "rule": {
+      "heading": "硬规则",
+      "aliases": ["红线", "硬规则", "规则", "越界", "操作规范", "角色定位"]
+    },
+    "positive": {
+      "heading": "正例",
+      "aliases": ["正例", "正面案例", "有效做法"]
+    },
+    "negative": {
+      "heading": "反例",
+      "aliases": ["反例", "反面案例", "踩坑"]
+    },
+    "lexicon": {
+      "heading": "黑话/别名",
+      "aliases": ["黑话", "别名", "叫法", "误称"]
+    },
+    "abandoned": {
+      "heading": "已放弃",
+      "aliases": ["已放弃", "放弃", "砍掉", "不再做"]
+    },
+    "arbitration": {
+      "heading": "冲突裁决",
+      "aliases": ["冲突裁决", "裁决"]
+    }
+  }
+}

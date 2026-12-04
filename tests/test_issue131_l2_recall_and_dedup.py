@@ -146,6 +146,12 @@ def test_afterchat_sanitized_sample_yields_nonzero_l2_reflection_candidates(tmp_
             "--l2", str(l2_dir),
             "--report", str(report),
             "--skip-retrieval",
+            # Raw-only L2 sample: no interview fixture exists for this fixture,
+            # so the build runs as an explicit thin draft (marked non-deliverable).
+            # The synthetic sample cannot meet the enforced scorecard; this
+            # assertion targets L2 candidate extraction, not the scorecard gate.
+            "--allow-thin",
+            "--no-enforce-score",
         ],
         cwd=str(ROOT),
         capture_output=True,
