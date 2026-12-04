@@ -511,6 +511,19 @@ def _agent_md(db_path: pathlib.Path, records: list[Record], sources: list[tuple[
             f"（来源：{', '.join(bundle.source_files)}），见 `_evidence/interview-lines.md`。"
             "访谈答案是基准，raw 回填只能补证，不得覆盖。\n"
         )
+    arbitration_block = ""
+    if bundle:
+        arbitration = bundle.by_slot("arbitration")
+        if arbitration:
+            rows = "\n".join(
+                f"- {fact.text}（出处：`{fact.source_file}:{fact.source_line}`）"
+                for fact in arbitration
+            )
+            arbitration_block = (
+                "\n### 本人定下的冲突裁决（访谈 A 级）\n\n"
+                "同一事实出现新旧两种说法时，按下面的顺序取证；不要自行替本人选边。\n\n"
+                f"{rows}\n"
+            )
     return f"""# AGENTS.md · 机器初稿交接说明
 
 > 来源：`{db_path.name}` 的 {len(records)} 条真实用户消息。生成时间：{_now()}。
@@ -540,7 +553,7 @@ def _agent_md(db_path: pathlib.Path, records: list[Record], sources: list[tuple[
 5. 不把提及时间当事件时间；时间判断以 `event_date` 与原文为准。
 6. 二次回流产出的候选必须保留原文/出处，并走签字门；不要让 Agent 代签。
 7. 交付前跑 `scripts/xh.py validate --kit work/kit --strict`，看到 `VALIDATE_OK` 才算结构合格。
-
+{arbitration_block}
 ## 四、本次覆盖的会话（按原话条数）
 
 {source_lines}
@@ -647,6 +660,8 @@ def _identity_md(records: list[Record], selected: list[Record], mainline: list[R
             lines.append(fact.evidence_bullet(fact.evidence_line))
         lines.append("")
     if mainline:
+        if interview_mainline:
+            lines += ["", "## 二之二、raw 回填的主线候选（B 级，未签字，不覆盖访谈）", ""]
         for r in mainline:
             note = ""
             for fact in interview_mainline:
@@ -662,6 +677,11 @@ def _identity_md(records: list[Record], selected: list[Record], mainline: list[R
             lines.append(_bullet(r, i))
     else:
         lines.append("- 暂无除当前主线外的其他方向候选。")
+    abandoned = bundle.by_slot("abandoned")
+    if abandoned:
+        lines += ["", "## 三之二、已明确放弃/暂缓（访谈原话）", ""]
+        for fact in abandoned:
+            lines.append(fact.evidence_bullet(fact.evidence_line))
     lines += ["", "## 四、会话标题清单（仅用于定位原文，不构成主线判断）", ""]
     if sources:
         for title, count in sources[:10]:
@@ -754,6 +774,7 @@ def _rules_md(items: list[Record],
             lines.append(_bullet(r, i, pending_note=note))
     elif not interview_rules:
         lines.append(_empty_note("硬规则/禁止"))
+    interview_lexicon = bundle.by_slot("lexicon")
     lines += [
         "",
         "## 二、表达偏好（候选）",
@@ -761,8 +782,16 @@ def _rules_md(items: list[Record],
         "- 说人话：先给结论，再给证据与下一步。",
         "- 不堆术语，不用空洞的大词；能用具体产物说话就用产物。",
         "- 不确定的边界要标出来源，不把推测写成事实。",
-        "- 以上是表达偏好归纳，不是逐字黑话表；真实黑话需本人补录。",
-        "",
+    ]
+    if interview_lexicon:
+        lines += ["- 以上是表达偏好归纳；黑话与别名见下节，均为本人原话。", ""]
+        lines += ["## 二之二、黑话与别名（访谈原话，A 级）", ""]
+        for fact in interview_lexicon:
+            lines.append(fact.evidence_bullet(fact.evidence_line))
+        lines.append("")
+    else:
+        lines += ["- 以上是表达偏好归纳，不是逐字黑话表；真实黑话需本人补录。", ""]
+    lines += [
         "## 三、禁止事项（缺原话时留空）",
         "",
         "- 不替本人签字；不把 assistant 总结当用户记忆；不伪造出处。",

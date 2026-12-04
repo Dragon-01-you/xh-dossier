@@ -41,6 +41,9 @@ SLOT_LABELS: dict[str, tuple[str, ...]] = {
     "rule": ("红线", "硬规则", "规则", "越界", "操作规范"),
     "positive": ("正例", "正面案例", "有效做法"),
     "negative": ("反例", "反面案例", "踩坑"),
+    "lexicon": ("黑话", "别名", "叫法", "误称"),
+    "abandoned": ("已放弃", "放弃", "砍掉", "不再做"),
+    "arbitration": ("冲突裁决", "裁决"),
 }
 
 SLOT_HEADING: dict[str, str] = {
@@ -54,9 +57,15 @@ SLOT_HEADING: dict[str, str] = {
     "rule": "硬规则",
     "positive": "正例",
     "negative": "反例",
+    "lexicon": "黑话/别名",
+    "abandoned": "已放弃",
+    "arbitration": "冲突裁决",
 }
 
-RULE_VERB_RE = re.compile(r"(确认|同意|不要|禁止|不许|必须|绝不|删|改|红线|规则|底线|只读|换方案|不代签|不伪造)")
+RULE_VERB_RE = re.compile(
+    r"(确认|同意|不要|禁止|不许|必须|绝不|删|改|红线|规则|底线|只读|换方案|不代签|不伪造"
+    r"|停手|停下|换路线|上报|先给|只给|不替|不能|不可以|别|默认)"
+)
 PRINCIPLE_CODE_RE = re.compile(r"^\s*(?P<code>\d[A-Z])\s*[（(](?P<text>.+)[）)]\s*$")
 BULLET_RE = re.compile(r"^\s*[-*]\s*(?:\*\*|__)?(?P<label>[^：:*_]+)(?:\*\*|__)?\s*[：:]\s*(?P<value>.+)$")
 NUMBERED_RE = re.compile(r"^\s*\d+[.、)）]\s*(?:\*\*|__)?(?P<label>[^：:*_]+)(?:\*\*|__)?\s*[：:]\s*(?P<value>.+)$")
@@ -110,8 +119,14 @@ _UNCERTAIN_SAFE = (
 
 
 def _normalize(text: str) -> str:
-    compact = unicodedata.normalize("NFKC", text or "")
-    return re.sub(r"[\s，。；、：:（）()「」『』/／·\-_]", "", compact)
+    """Lowercase and keep only letters/digits/CJK; punctuation never matters.
+
+    Punctuation must be removed *before* bigrams are built: keeping a comma in
+    the string creates junk bigrams such as `,不` that make two unrelated
+    sentences look like restatements (issue: silent fact drop).
+    """
+    compact = unicodedata.normalize("NFKC", text or "").lower()
+    return "".join(ch for ch in compact if ch.isalnum())
 
 
 def _split_clauses(value: str) -> list[str]:
@@ -374,18 +389,24 @@ def _parse_markdown(path: pathlib.Path, bundle: InterviewBundle) -> None:
         if key in seen:
             return
         # Weak overlap dedup: a round note restating the same summary answer
-        # must not appear twice in the same slot. Two facts overlap when they
-        # share at least two CJK bigrams; one shared bigram (e.g. 不要) is not
-        # enough to merge two distinct rules.
+        # must not appear twice in the same slot. After punctuation is stripped
+        # a genuine restatement shares most of its bigrams; two distinct long
+        # rules usually share only common words such as `客户`/`工具`. Require
+        # at least a third of the shorter fact to overlap, minimum 2 bigrams.
         new_grams = _bigrams(fact.text)
         for existing in bundle.facts:
             if existing.slot != fact.slot:
                 continue
-            shared = new_grams & _bigrams(existing.text)
-            # Short facts ("在职" vs "在职（...）") have too few bigrams for a
-            # two-bigram threshold; one shared bigram is already a duplicate.
-            threshold = 1 if min(len(_normalize(fact.text)),
-                                 len(_normalize(existing.text))) <= 4 else 2
+            existing_grams = _bigrams(existing.text)
+            shared = new_grams & existing_grams
+            if not shared:
+                continue
+            shortest = min(len(_normalize(fact.text)), len(_normalize(existing.text)))
+            if shortest <= 4:
+                threshold = 1
+            else:
+                shorter_grams = min(len(new_grams), len(existing_grams))
+                threshold = max(2, (shorter_grams + 2) // 3)
             if len(shared) >= threshold:
                 return
         seen.add(key)
@@ -577,6 +598,23 @@ def _parse_markdown(path: pathlib.Path, bundle: InterviewBundle) -> None:
                             source_line=lineno, quote=line))
 
 
+def _count_labeled_facts(path: pathlib.Path) -> int:
+    """Count slot-bearing `- 标签：值` lines, for drop detection only."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return 0
+    count = 0
+    for raw in lines:
+        m = (BULLET_RE.match(raw.strip()) or NUMBERED_RE.match(raw.strip())
+             or BOLD_LABEL_RE.match(raw.strip()))
+        if not m:
+            continue
+        if _classify_label(m.group("label")) and m.group("value").strip():
+            count += 1
+    return count
+
+
 def load_interview(path: pathlib.Path | str | None) -> InterviewBundle:
     """Load interview answers from a directory or a single answers.md file.
 
@@ -612,7 +650,12 @@ def load_interview(path: pathlib.Path | str | None) -> InterviewBundle:
 
     for f in files:
         bundle.source_files.append(f.name)
+        before = len(bundle.facts)
         _parse_markdown(f, bundle)
+        parsed = len(bundle.facts) - before
+        labeled = _count_labeled_facts(f)
+        if labeled and labeled - parsed >= 2:
+            print(f"INTERVIEW_FACT_DROP file={f.name} labeled_lines={labeled} parsed_facts={parsed}")
     return bundle
 
 
