@@ -18,9 +18,10 @@
 在仓库根目录依次执行：
 
 1. `python -X utf8 scripts/xh.py doctor` — 输出 `DOCTOR_OK` 即环境就绪。
-2. `python -X utf8 scripts/xh.py build` — raw → 索引 → 6 份初稿 → L2 候选 → 校验。
-3. `python -X utf8 scripts/xh.py review --confirm` — 本人确认后签字放行。
-4. `python -X utf8 scripts/xh.py verify --strict` — 严格门禁校验整套档案。
+2. 先做访谈：按 `skills/onboarding-interviewer/SKILL.md` 的落盘模板，把答案写进 `work/interview/`（`answers.md` + `stage-N.md`）。
+3. `python -X utf8 scripts/xh.py build` — 访谈事实 → raw 索引 → 6 份初稿 → L2 候选 → 校验。没有访谈事实会被 `INTERVIEW_MISSING` 非零退出挡下；`--allow-thin` 只出不可交付的薄稿。
+4. `python -X utf8 scripts/xh.py review --confirm` — 本人确认后签字放行。
+5. `python -X utf8 scripts/xh.py verify --strict` — 严格门禁校验整套档案。
 
 ## Key documents
 
