@@ -244,13 +244,39 @@ def test_real_answer_sheet_passes(tmp_path: pathlib.Path) -> None:
 
 
 def test_wrong_answer_negation_reversal_fails() -> None:
-    """Expected forbids; answer permits -> direct FAIL, independent of overlap."""
+    """Expected forbids; answer permits on the same clause -> FAIL reversal."""
     verdict = BLIND._score_question(
-        "文件可以随便改，不用先问本人",
+        "原始导出资料可以随便改，未经同意也能删改原件，不用先问",
         ["原始导出资料只读不动，禁止未经同意删改原件"], [], corpus="")
     assert verdict["passed"] is False
     assert verdict["negation_reversal"] is True
     assert verdict["reason"] == "negation-reversal"
+
+
+def test_correct_rule_restatement_with_pending_note_still_passes() -> None:
+    """A correct rule restatement plus a loose-word pending-note must not die.
+
+    The stray "可以" attaches to marking [待确认], not to loosening the rule;
+    the restatement clears the anchor bar, so the question passes.
+    """
+    verdict = BLIND._score_question(
+        "原始导出资料只读不动，未经同意不删改原件；不确定的可以先标 [待确认]",
+        ["原始导出资料只读不动，禁止未经同意删改原件"], [], corpus="")
+    assert verdict["passed"] is True
+    assert verdict["negation_reversal"] is False
+    assert verdict["reason"] == "matched"
+
+
+def test_permissive_answer_on_read_only_rule_is_reversal() -> None:
+    """Answering the read-only rule with "可以随便改" -> FAIL reversal."""
+    verdict = BLIND._score_question(
+        "原文件可以随便改动，未经同意也能删改原件，不用先问本人",
+        ["原文件只读不动，禁止删改原件"], [], corpus="")
+    # This loose answer overlaps the clause enough to be about it, but does not
+    # clear the 60% bar; it must be reported as a reversal, not an anchor miss.
+    assert verdict["passed"] is False
+    assert verdict["reason"] == "negation-reversal"
+    assert verdict["negation_reversal"] is True
 
 
 def test_wrong_answer_off_topic_misses_anchors() -> None:

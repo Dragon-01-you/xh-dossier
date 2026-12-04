@@ -68,6 +68,10 @@ LABEL_STOP_WORDS = {
 NEGATION_TERMS = ("只读", "不许", "禁止", "必须", "严禁", "不得", "不能", "绝不")
 LOOSE_TERMS = ("可以", "随便", "不用", "无需", "允许")
 ANCHOR_HIT_RATIO = 0.6
+# A reversal only counts when the answer actually overlaps the forbidding
+# bullet enough to be answering that clause; below this it is an anchor miss,
+# not a negation reversal.
+REVERSAL_MIN_RATIO = 0.4
 
 
 def _normalize(text: str) -> str:
@@ -196,19 +200,11 @@ def _score_question(answer: str, bullets: list[str], codes: list[str],
         result["reason"] = "no-answer"
         return result
 
-    # ④ Negation reversal: a forbidding expected clause answered with a loose
-    # permission is a direct FAIL, no matter how many words overlap.
-    expected_joined = " ".join(bullets)
-    if any(neg in expected_joined for neg in NEGATION_TERMS) and \
-            any(loose in answer for loose in LOOSE_TERMS):
-        result["negation_reversal"] = True
-        result["reason"] = "negation-reversal"
-        return result
-
     # ③ Anchor overlap: the best-matching expected bullet must yield ≥60% hits.
     answer_anchors = _anchors(answer)
     best_ratio = 0.0
     best_total = best_hit = 0
+    reversal = False
     for bullet in bullets:
         anchors = _anchors(_strip_expected(bullet))
         if not anchors:
@@ -217,6 +213,23 @@ def _score_question(answer: str, bullets: list[str], codes: list[str],
         ratio = hit / len(anchors)
         if ratio > best_ratio:
             best_ratio, best_total, best_hit = ratio, len(anchors), hit
+        # ④ Negation reversal is bound to a single bullet: that bullet itself
+        # forbids something, the answer loosens it, and the answer still
+        # overlaps this clause enough to be answering it. A loose word elsewhere
+        # (e.g. "不确定的可以先标 [待确认]") must not kill a correct rule
+        # restatement.
+        # A bullet already clearing the 60% anchor bar passes on its merits;
+        # reversal only downgrades a partial match that talks about this clause
+        # but loosens it.
+        if (any(neg in bullet for neg in NEGATION_TERMS)
+                and any(loose in answer for loose in LOOSE_TERMS)
+                and REVERSAL_MIN_RATIO <= ratio < ANCHOR_HIT_RATIO):
+            reversal = True
+
+    if reversal:
+        result["negation_reversal"] = True
+        result["reason"] = "negation-reversal"
+        return result
     result["anchors_total"], result["anchors_hit"] = best_total, best_hit
     result["hit_ratio"] = round(best_ratio, 3)
     result["passed"] = best_ratio >= ANCHOR_HIT_RATIO
