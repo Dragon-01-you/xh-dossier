@@ -23,14 +23,17 @@ Pure standard library; no third-party dependency.
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import unicodedata
 from dataclasses import dataclass, field
 
-# Slot keys and the Chinese labels they may appear under in the interview
-# markdown. Order matters: a label is matched by prefix containment.
-SLOT_LABELS: dict[str, tuple[str, ...]] = {
+# Built-in fallback vocabulary. The single source of truth lives in
+# ``skills/onboarding-interviewer/labels.json``; when that file is missing or
+# corrupt this module falls back to the constants below so old installs never
+# crash. Keep both in sync: new registerable labels must go into the JSON first.
+_BUILTIN_SLOT_LABELS: dict[str, tuple[str, ...]] = {
     "name": ("称呼",),
     "identity": ("身份", "阶段", "身份阶段", "当前阶段", "现实约束", "硬约束"),
     "mainline": ("当前项目", "当前主线", "长期主线", "当前任务", "核心任务", "主线", "核心项目"),
@@ -46,7 +49,7 @@ SLOT_LABELS: dict[str, tuple[str, ...]] = {
     "arbitration": ("冲突裁决", "裁决"),
 }
 
-SLOT_HEADING: dict[str, str] = {
+_BUILTIN_SLOT_HEADING: dict[str, str] = {
     "name": "称呼",
     "identity": "身份/阶段",
     "mainline": "当前主线",
@@ -61,6 +64,44 @@ SLOT_HEADING: dict[str, str] = {
     "abandoned": "已放弃",
     "arbitration": "冲突裁决",
 }
+
+_LABELS_JSON = (
+    pathlib.Path(__file__).resolve().parent.parent
+    / "skills" / "onboarding-interviewer" / "labels.json"
+)
+
+
+def _load_vocabulary() -> tuple[dict[str, tuple[str, ...]], dict[str, str]]:
+    """Read the shared label vocabulary; fall back to built-ins on any failure.
+
+    The JSON is the only editable source. A missing file, bad JSON, or a
+    structurally wrong entry must never crash the loader: old installs keep
+    working with the built-in constants.
+    """
+    try:
+        raw = json.loads(_LABELS_JSON.read_text(encoding="utf-8"))
+        slots = raw.get("slots")
+        if not isinstance(slots, dict):
+            raise ValueError("labels.json: missing `slots` object")
+        labels: dict[str, tuple[str, ...]] = {}
+        headings: dict[str, str] = {}
+        for slot, entry in slots.items():
+            if not isinstance(entry, dict):
+                raise ValueError(f"labels.json: slot {slot!r} is not an object")
+            aliases = entry.get("aliases")
+            heading = entry.get("heading")
+            if not isinstance(aliases, list) or not aliases or not isinstance(heading, str):
+                raise ValueError(f"labels.json: slot {slot!r} needs heading + non-empty aliases")
+            labels[slot] = tuple(str(a) for a in aliases)
+            headings[slot] = heading
+        if not labels:
+            raise ValueError("labels.json: empty vocabulary")
+        return labels, headings
+    except (OSError, ValueError, json.JSONDecodeError, AttributeError):
+        return dict(_BUILTIN_SLOT_LABELS), dict(_BUILTIN_SLOT_HEADING)
+
+
+SLOT_LABELS, SLOT_HEADING = _load_vocabulary()
 
 RULE_VERB_RE = re.compile(
     r"(确认|同意|不要|禁止|不许|必须|绝不|删|改|红线|规则|底线|只读|换方案|不代签|不伪造"
@@ -82,6 +123,7 @@ PLAIN_LABEL_RE = re.compile(r"^\s*(?P<label>[^：:]{2,20})[：:]\s*(?P<value>.+)
 QA_QUESTION_RE = re.compile(r"^\s*(?:问|Q)\s*[：:]\s*(?P<label>.+)$", re.IGNORECASE)
 QA_ANSWER_RE = re.compile(r"^\s*(?:答|A)\s*[：:]\s*(?P<value>.+)$", re.IGNORECASE)
 ROUND_FILE_RE = re.compile(r"(?:round|stage)[-\s]?(\d+)\.md$", re.IGNORECASE)
+_OPTION_LETTER_RE = re.compile(r"^[A-F]\b")
 
 EMPTY_VALUE_MARKERS = ("本阶段无", "本阶段没有", "暂无", "无", "没有", "未采集",
                         "不适用", "不需要", "无内容", "none", "n/a", "-")
@@ -163,6 +205,10 @@ class InterviewFact:
 class InterviewBundle:
     facts: list[InterviewFact] = field(default_factory=list)
     source_files: list[str] = field(default_factory=list)
+    # Structured `标签：值` lines whose label is not in the shared vocabulary.
+    # They must surface as a named gate failure instead of being silently
+    # dropped; each entry keeps file:line + label + value for the report.
+    unknown_labels: list[dict] = field(default_factory=list)
 
     def by_slot(self, slot: str) -> list[InterviewFact]:
         return [f for f in self.facts if f.slot == slot]
@@ -425,6 +471,7 @@ def _parse_markdown(path: pathlib.Path, bundle: InterviewBundle) -> None:
             continue
         label = value = ""
         matched = False
+        structured = False
         q = QA_QUESTION_RE.match(line)
         if q:
             pending_question = q.group("label").strip()
@@ -447,6 +494,7 @@ def _parse_markdown(path: pathlib.Path, bundle: InterviewBundle) -> None:
                         continue
                 label, value = candidate_label, candidate_value
                 matched = True
+                structured = regex in (BULLET_RE, BOLD_LABEL_RE, TABLE_ROW_RE)
                 break
         if not matched:
             continue
@@ -454,6 +502,20 @@ def _parse_markdown(path: pathlib.Path, bundle: InterviewBundle) -> None:
             continue
         slot = _classify_label(label)
         if slot is None:
+            # A structured `标签：值` line the vocabulary does not recognize
+            # must be reported with file:line + label + value, never dropped
+            # silently. Free-form self-intro prose, option-choice lines
+            # (`- A 顺从助手：…`) and numbered section prose are excluded:
+            # they are not attempted slot labels.
+            if (structured and label and value
+                    and not _OPTION_LETTER_RE.match(label)
+                    and "=" not in label):
+                bundle.unknown_labels.append({
+                    "source_file": source_file,
+                    "source_line": lineno,
+                    "label": label,
+                    "value": value,
+                })
             continue
         # Skip meta complaints recorded in the interview itself.
         if any(marker in line for marker in META_COMPLAINT_MARKERS):
@@ -657,6 +719,15 @@ def load_interview(path: pathlib.Path | str | None) -> InterviewBundle:
         if labeled and labeled - parsed >= 2:
             print(f"INTERVIEW_FACT_DROP file={f.name} labeled_lines={labeled} parsed_facts={parsed}")
     return bundle
+
+
+def unknown_label_report(bundle: InterviewBundle) -> list[str]:
+    """Render unknown-label findings as `file:line label=… value=…` lines."""
+    return [
+        f"file={u['source_file']} line={u['source_line']} "
+        f"label={u['label']} value={u['value']}"
+        for u in bundle.unknown_labels
+    ]
 
 
 def raw_agrees(fact: InterviewFact, raw_text: str) -> bool:
