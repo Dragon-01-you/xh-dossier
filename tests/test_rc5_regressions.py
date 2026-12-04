@@ -91,11 +91,17 @@ def test_p2_build_passes_explicit_raw_root(tmp_path: pathlib.Path, monkeypatch) 
 
     monkeypatch.setattr(XH, "_run", fake_run)
     monkeypatch.setattr(XH, "_write_review_status", lambda *a, **k: None)
+    # Build now defaults to requiring an A-level interview baseline; this
+    # regression test's subject is the --raw-root pass-through, so give it a
+    # minimal interview fixture instead of bypassing the interview gate.
+    interview_dir = tmp_path / "interview"
+    interview_dir.mkdir()
+    (interview_dir / "answers.md").write_text(ANSWERS_MD, encoding="utf-8")
     args = argparse.Namespace(raw=str(raw), db=str(db), kit=str(kit), l2=str(l2),
-                              report=str(report), interview=str(tmp_path / "interview"),
+                              report=str(report), interview=str(interview_dir),
                               no_interview=False, skip_retrieval=True, no_l2_apply=True,
                               enforce_score=False, query="记错", apply_unsigned=True,
-                              kit_next=None)
+                              kit_next=None, allow_thin=False)
     assert XH.build(args) == 0
     validate_cmd = next(c for c in calls if any("03_validate_kit.py" in arg for arg in c))
     assert "--raw-root" in validate_cmd

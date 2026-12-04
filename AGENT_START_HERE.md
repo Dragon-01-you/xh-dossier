@@ -51,6 +51,11 @@ INDEX_OK ... -> FOUR_WAY_OK ... -> BOOTSTRAP_OK ... -> L2_BACKFILL_OK candidates
 ```
 `build` 默认会把三路检索也跑一遍；只要 `--skip-retrieval` 才跳过。三路都是辅助召回，不是 6 份档案的替代品。
 
+> **B1 止血门禁**
+> - `build` 默认要求访谈 A 级基准：访谈事实 0 条会以 `INTERVIEW_MISSING` 非零退出；只有显式加 `--allow-thin` 才允许出只有 raw 的薄稿。薄稿的六份文件与 `build_summary.md` 都会打“非成品，不可交付”标记，`verify` / `package` 会识别并拦截。
+> - 访谈文档里出现词表未登记的标签会报 `INTERVIEW_UNKNOWN_LABEL`，逐行点名 `file:line + 标签 + 值`；换成词表已有标签，或先登记到 `skills/onboarding-interviewer/labels.json` 再回填技能速查表。
+> - 评分卡默认强制：未达阈值即失败；`--no-enforce-score` 仅作调试，不推荐日常关闭。
+
 产物：
 - `work/kit/`：6 份首轮档案 + `_evidence/chat-lines.md`（每条都带行号原文）
 - `work/kit_next/`：在首轮档案上追加“二层回流待确认区”的 6 份文件（机器候选，未签字）
@@ -174,7 +179,7 @@ python -X utf8 scripts/xh.py verify --kit work/kit --strict
 ```
 
 看到 `VALIDATE_OK` 才算 6 文件结构合格。若档案还是 `pending_review`，`verify` 会先阻断并提示跑 `review --confirm`。
-如果看到 `VALIDATE_OK_SCORECARD_FAIL`，表示结构过了但评分卡没过，按“未完成”处理，继续补事实/裁主线，不要当 `VALIDATE_OK` 发布。
+如果看到 `VALIDATE_OK_SCORECARD_FAIL`，表示结构过了但评分卡没过，按“未完成”处理，继续补事实/裁主线，不要当 `VALIDATE_OK` 发布。评分卡现在默认强制；`--no-enforce-score` 仅调试用。
 盲测包由 `python -X utf8 scripts/xh.py blind --kit work/kit --out work/blind` 生成，只拷六份档案、不带原始聊天 / 访谈 / 数据库；再用一个**全新的** Agent 隔离会话作答 `盲测三问.md`，用 `--score 作答表` 出三问 PASS/FAIL；不能复述判断准则、红线和当前主线，就回到 S1/S6。
 
 ## 4. 快速演示（合成样例，不读你的真实数据）
